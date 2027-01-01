@@ -322,7 +322,7 @@ async function cli_file(args: string[]): Promise<void> {
       t.$ === "Def" && t.i !== undefined ? t.i.map(path_real) : [])]);
     const outputs = new Map<string, string>();
     for (const out of outs) {
-      const binary = !/\.(mjs|c?js|c|bendtt)$/.test(out);
+      const binary = !/\.(mjs|c?js|c|bendtt|so|dylib|a)$/.test(out);
       const full = path.resolve(out);
       const at = path.join(path_real(path.dirname(full)), path.basename(full));
       for (const key of binary ? [at, at + ".gpu"] : [at]) {
@@ -436,6 +436,8 @@ async function cli_emit(book: Bend.Book, out: string): Promise<void> {
     fs.writeFileSync(out, Comp.js_book(book));
   } else if (out.endsWith(".c")) {
     fs.writeFileSync(out, Comp.compile_book(book));
+  } else if (/\.(so|dylib|a)$/.test(out)) {
+    await cli_emit_lib(book, out);
   } else if (out.endsWith(".bendtt")) {
     const oos = Safe.safe_emit(book, out);
     if (oos.length !== 0) {
@@ -465,6 +467,97 @@ async function cli_emit(book: Bend.Book, out: string): Promise<void> {
         process.kill(process.pid, STOP);
       }
     }
+  }
+}
+
+// Native C library export (#813): emits exported pure scalar defs as .so/.dylib/.a
+// plus a matching .h header with BendCtx init/free lifecycle.
+const LIB_TY: Record<string, [string, (x: string) => string, (r: string) => string]> = {
+  U32:  ["uint32_t", (x) => `(u64)(${x})`,     (r) => `(uint32_t)(${r})`],
+  F32:  ["float",    (x) => `f32_rewrap(${x})`, (r) => `f32_unbox(${r})`],
+  Nat:  ["uint64_t", (x) => `nat_chk(e, ${x})`, (r) => `(uint64_t)(${r})`],
+  Bool: ["bool",     (x) => `(u64)(${x} ? 1 : 0)`, (r) => `((${r}) != 0)`],
+};
+
+function lib_scalar(book: Bend.Book, t: Bend.HTerm): string | null {
+  const s = Bend.term_strip(Bend.term_wnf(book, t));
+  return s.$ === "ADT" && s.k in LIB_TY ? s.k : null;
+}
+
+async function cli_emit_lib(book: Bend.Book, out: string): Promise<void> {
+  type Exp = { k: string; cid: string; ps: string[]; ret: string };
+  const exps: Exp[] = [];
+  for (const k of [...new Set(book.order)]) {
+    const t = book.tlds[k];
+    if (t?.$ !== "Def" || t.b || t.x !== 0 || t.e === null || k === "main"
+      || k.includes(":") || Comp.io_type(book) && k === "main") continue;
+    const { doms, ret } = Bend.tele_unbind(book, t.T);
+    const live = doms.filter(([q]) => q.$ !== "None");
+    const ps = live.map(([, , A]) => lib_scalar(book, A));
+    const r = lib_scalar(book, ret);
+    if (r === null || ps.some((p) => p === null)) continue;
+    exps.push({ k, cid: k.replace(/[^A-Za-z0-9_]/g, "_"), ps: ps as string[], ret: r });
+  }
+  if (exps.length === 0) cli_fail("no exportable pure scalar defs (U32/F32/Nat/Bool)");
+  let c = Comp.compile_book(book, exps.map((e) => e.k));
+  const cut = c.indexOf("// Main\n// ====");
+  if (cut < 0) cli_fail("native lib: failed to locate C main section");
+  c = c.slice(0, cut);
+  const hdrs: string[] = [];
+  const defs: string[] = [];
+  for (const e of exps) {
+    const [rt, , unbox] = LIB_TY[e.ret];
+    const sig = `${rt} bend_${e.cid}(BendCtx* ctx${e.ps.map((p, i) => `, ${LIB_TY[p][0]} a${i}`).join("")})`;
+    hdrs.push(`${sig};`);
+    const args = e.ps.map((p, i) => LIB_TY[p][1](`a${i}`));
+    const hasFid = new RegExp(`\\bFID_${e.cid}\\b`).test(c);
+    const hasSpin = new RegExp(`\\bspin_${e.cid}\\(`).test(c);
+    if (hasFid) {
+      defs.push(`${sig} {\n  Env e = { ctx->H, ALC[0] };\n`
+        + `  u64 nd = task_node(e, FID_${e.cid}, TERM_HOLE, 0, 0);\n`
+        + args.map((a, i) => `  e.mem[nd + ${i}] = ${a};\n`).join("")
+        + `  Term r = corpus_eval(ctx->H, term_tsk(FID_${e.cid}, nd));\n`
+        + `  return ${unbox("r")};\n}`);
+    } else if (hasSpin) {
+      defs.push(`${sig} {\n  Env e = { ctx->H, ALC[0] };\n  Term _o[1];\n`
+        + `  spin_${e.cid}(e, _o${args.map((a) => `, ${a}`).join("")});\n`
+        + `  return ${unbox("_o[0]")};\n}`);
+    }
+  }
+  const wrap = `\n// Native Library API (#813)\n// =========================\n`
+    + `typedef struct { u64* H; } BendCtx;\n`
+    + `BendCtx* bend_lib_init(int threads) {\n`
+    + `  BendCtx* ctx = malloc(sizeof(BendCtx));\n  if (!ctx) return NULL;\n`
+    + `  if (!io_stk) io_stk = pool_stack();\n`
+    + `  ctx->H = corpus_setup(false, threads > 0 ? threads : cpu_count(), 0);\n`
+    + `  return ctx;\n}\n`
+    + `void bend_lib_free(BendCtx* ctx) { if (ctx) free(ctx); }\n`
+    + defs.join("\n\n") + "\n#endif\n";
+  const hPath = out.replace(/\.(so|dylib|a)$/, ".h");
+  const guard = path.basename(hPath).replace(/[^A-Za-z0-9]/g, "_").toUpperCase();
+  fs.writeFileSync(hPath, `#ifndef ${guard}\n#define ${guard}\n#include <stdbool.h>\n`
+    + `#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\n`
+    + `typedef struct BendCtx BendCtx;\nBendCtx* bend_lib_init(int threads);\n`
+    + `void bend_lib_free(BendCtx* ctx);\n${hdrs.join("\n")}\n`
+    + `#ifdef __cplusplus\n}\n#endif\n#endif\n`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-lib-"));
+  try {
+    const cPath = path.join(dir, path.basename(out) + ".c");
+    fs.writeFileSync(cPath, c + wrap);
+    const cc = cc_find(false);
+    const abs = path.resolve(out);
+    if (out.endsWith(".a")) {
+      const oPath = path.join(dir, "lib.o");
+      const r1 = child.spawnSync(cc, ["-std=c11", "-O3", "-fPIC", "-c", cPath, "-o", oPath], { stdio: "inherit" });
+      if (r1.status !== 0) throw "Error: clang failed to compile static library";
+      const r2 = child.spawnSync("ar", ["rcs", abs, oPath], { stdio: "inherit" });
+      if (r2.status !== 0) throw "Error: ar failed to archive " + out;
+    } else {
+      const r = child.spawnSync(cc, ["-std=c11", "-O3", "-fPIC", "-shared", cPath, "-lpthread", "-lm", "-o", abs], { stdio: "inherit" });
+      if (r.status !== 0) throw "Error: clang failed to build shared library " + out;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

@@ -1,6 +1,4 @@
-// NOTE: Bend's runtime was designed by humans, but this file was mostly written
-// by AI's, as it includes a ton of optimizations. It works and tests pass, yet,
-// bugs ARE expected. It will take some time for the compiler to be stable.
+// NOTE: Bend's runtime was designed by humans; this file is heavily optimized.
 
 // Comp
 // ====
@@ -2730,7 +2728,7 @@ function c_units(): Unit[] {
   return [...FL.units.values()];
 }
 
-function c_header(segs: Seg[], clos: string[]): string {
+function c_header(segs: Seg[], clos: string[], entry = "main"): string {
   const arg = val_new([""], W64);
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
     seg_new(CLO_APPLY, BOX, [arg, arg])];
@@ -2780,27 +2778,28 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
-    } WL_X(FID_EXIT)`, `#define MAIN_FID ${seg_fid("main")}`,
+    } WL_X(FID_EXIT)`, `#define MAIN_FID ${seg_fid(entry)}`,
   `#define BLK_SHR ${Number(fact("type", "Array"))}`);
   return [defs.join("\n"), ...[...FL.tabs].map(([r, i]) =>
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-export function compile_book(book: Bend.Book): string {
-  FL = file_new(main_pure(book), false);
-  file_book(["main", ...RUNTIME_ADTS]);
+export function compile_book(book: Bend.Book, roots?: Bend.Name[]): string {
+  const rs = roots ?? ["main"];
+  FL = file_new(roots ? book : main_pure(book), false);
+  file_book([...rs, ...RUNTIME_ADTS]);
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
   const reach = (from: string[]) => graph_close(new Set(from), edges);
-  const live = reach(["main", ...FL.fids].map(seg_fid));
+  const live = reach([...rs, ...FL.fids].map(seg_fid));
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const tabs = c_header(segs, clos);
+  const tabs = c_header(segs, clos, rs[0]);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
