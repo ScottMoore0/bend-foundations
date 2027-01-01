@@ -1,6 +1,4 @@
-// NOTE: Bend's runtime was designed by humans, but this file was mostly written
-// by AI's, as it includes a ton of optimizations. It works and tests pass, yet,
-// bugs ARE expected. It will take some time for the compiler to be stable.
+// NOTE: Bend's runtime was designed by humans; this file is heavily optimized.
 
 // Comp
 // ====
@@ -90,10 +88,7 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // Constants
 // =========
 
-// CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
-// them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
-// is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// Runtime segments (~ prevents collisions), unfold/spin caps, wide-node cutoff.
 
 const CLO_APPLY = "Clo~apply";
 
@@ -276,9 +271,7 @@ const OWNED = ["IO", ...RUNTIME_ADTS, "Nat", ...Object.keys(OPTIMIZED)];
 // Native
 // ------
 
-// On Metal, sin, cos and tan are fast:: (same pixels), the rest precise::;
-// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; U32_QUO halves
-// the dividend, as Metal folds one near 2^32 through an f32.
+// Metal math precision shims and U32_QUO helper.
 
 const SHIMS = "sqrt exp log log2 log10 sin cos tan pow fmod".split(" ")
   .map((n) => "#define " + n.padEnd(5) + ("sin cos tan".includes(n)
@@ -614,12 +607,7 @@ function adt_of(A: HTerm | null): Of<"ADT"> {
   return adt;
 }
 
-// Whether A holds a type p seeks. Each datatype p rejects, other than the
-// words, is looked into per instance; once it re-enters its own family with
-// one of its value arguments grown, those arguments count as unknown (a
-// field stuck on them holds). on keeps each family's shortest value keys on
-// the current path. An answer is cached per file when it holds or met only
-// instances opened under it, since a new walk would then agree.
+// Whether A reaches a type matching p (bounded per-family on growing args).
 function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
   w = { seen: new Map<string, number>(), on: new Map<Name, number[]>(),
     low: Infinity }): boolean {
@@ -853,11 +841,7 @@ function ctr_packed(t: HTerm): boolean {
 // Mat
 // ===
 
-// A Nat or word match's row holds the arm (a default's is ""), the low bits
-// known (32: a hit), their value and the fields bound; a Nat row binds the
-// scrutinee less its level (64). A default covers deeper rows replaying it.
-// A U32 match reads a table if its hits cover over half of 0..max and the
-// rest share a body.
+// Nat/word match rows: (arm, known-bits, value, bound-fields); dense U32 uses a table.
 
 function mat_head(t: HTerm): boolean {
   return t.$ === "Mat" || t.$ === "Efq";
@@ -1962,13 +1946,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
 // Emit
 // ====
 
-// A call emits its nested arguments, pops the owned ones, then reads the
-// borrowed ones (a read asks a lend). A closure moves its captures into a
-// node. A jump's returns agree or are one word, else it is a cut. A fork
-// runs a join task and a task per call; in sequence one frame serves each
-// step. A self-jump reads its parameters back, typed in the device's loop.
-// A foreign def short of its continuation is an IO action. A C table's F32
-// row is its bits (no JS number has a NaN payload).
+// Emit: args (owned then borrowed), closure captures, cuts/forks, self-jumps, F32 bit tables.
 
 function emit_hold(sc: Scope, exprs: string[], k: string,
   ks?: Kind[]): string[] {
@@ -2824,12 +2802,7 @@ export function compile_book(book: Bend.Book): string {
 // JS
 // --
 
-// Each effect source runs once in its own closure, registering with
-// io_eff(CID(k), run). A tail cycle's defs are one loop over their bodies
-// ($pc picks one), each turn binding parameters afresh, so a closure keeps
-// its own. Only a closure's tail call bounces (run_tail), so a call needs
-// run_loop only if its callee's tail calls reach one: it calls the callee's
-// entry $$k, declared after every def as run_loop over the def, or the def.
+// JS: tail cycles compile to loops; non-tail user calls and closure tails bounce via run_loop.
 
 function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
   if (tail) {
@@ -2858,7 +2831,8 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
     return `(${v}) => ${f}(${[...exprs, v].join(", ")})`;
   }
   if (def_foreign(tld) || tail) {
-    return `${f}(${exprs.join(", ")})`;
+    return tail && !def_foreign(tld) && sc.seg.def === ""
+      ? `run_cps(${f}, [${exprs.join(", ")}], null)` : `${f}(${exprs.join(", ")})`;
   }
   FL.entries.add(k);
   return `${name_id("$$", k)}(${exprs.join(", ")})`;
@@ -2969,6 +2943,11 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
   if (args.length === 0 && fun_live(x, ty)) {
     return file_push(sc, `return ${js_expr(sc, x, ty)};`);
   }
+  const l = x.$ === "Let" || (args.length === 0 && x.$ !== "Lam" && !mat_head(x))
+    ? anf(x, ty) : x;
+  if (l !== x) {
+    return js_func(sc, l, ty, args);
+  }
   if (x.$ === "Lam") {
     const all = ty_all(ty);
     const [e, ...rest] = all.q.$ !== "None" ? args : ["null", ...args];
@@ -2983,9 +2962,37 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
   if (mat_head(x)) {
     return js_match(sc, x, ty, args);
   }
-  if (x.$ === "Let" || args.length > 0) {
-    return js_func(sc, x.$ === "Let" ? js_open(sc, x) : term_eta(x, ty!, 1),
-      ty, args);
+  if (x.$ === "Let") {
+    if (x.k.length > 1) {
+      const o = term_open(x);
+      return js_func(sc, let_open([o.ps[0]], [x.v[0]],
+        let_open(o.ps.slice(1), x.v.slice(1), o.b)), ty, args);
+    }
+    const ck = term_spine(x.v[0]);
+    const tld = ck.k !== null ? tld_of(ck.k) : undefined;
+    if (args.length === 0 && let_live(x)[0] && ck.k !== null && !flat_call(x.v[0])
+      && !intr_of(ck.k) && tld?.$ !== "ADT" && !def_foreign(tld)) {
+      const o = term_open(x);
+      const r = name_local(sc, x.k[0]);
+      const xs = ck.xs.map((a) => js_expr(sc, a));
+      const fn = ck.k === CLO_APPLY ? xs[0] : name_id("$", ck.k);
+      const ca = ck.k === CLO_APPLY ? `[${xs[1]}]` : `[${xs.join(", ")}]`;
+      if (sc.seg.def) {
+        memo(FL.tails, sc.seg.def, () => new Set()).add(CLO_APPLY);
+      }
+      FL.names.set(o.ps[0].i, r);
+      const sub = { ...sc, seg: { ...sc.seg, def: "" } };
+      file_push(sc, `return run_cps(${fn}, ${ca}, (${r}) => {`);
+      sub.seg.tab++;
+      js_func(sub, o.b, ty, []);
+      sub.seg.tab--;
+      file_push(sc, "});");
+      return;
+    }
+    return js_func(sc, js_open(sc, x), ty, args);
+  }
+  if (args.length > 0) {
+    return js_func(sc, term_eta(x, ty!, 1), ty, args);
   }
   const ck = term_spine(x);
   const loop = loop_of(sc.seg.def);
@@ -3878,11 +3885,7 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
   return rfc_wrap(e, t, 1 + k);
 }
 
-// A redirect cell holds its target's loc over a 24-bit count, which only
-// atomic adds on the low word change: the loc bits never do. The host reads
-// the cell in one relaxed 64-bit load; the device's plain load may tear into
-// two halves with the same loc. Shared fields stay fixed, so ctr_take
-// copies them before acquiring.
+// Redirect cell: target loc over 24-bit count (loc bits immutable; ctr_take copies before acquire).
 INLINE u64 term_peek(DEV u64* H, Term t) {
   return term_rfc(t) ? w64_load(&H[term_loc(t)]) >> 24 : term_loc(t);
 }
@@ -5162,11 +5165,7 @@ static void gpu_pass(u64* H) {
 // Cube
 // ====
 
-// The host's column grows only to a LINE of tasks a thread, as every task a
-// grow starts is live at once; pool_step splits the few rows instead. A turn
-// visits only the rows below its bound, which hold every task: a drain deals
-// task g to ring_flip(g), at row g at most, and a grow's cur tasks land in
-// rows 0 to cur - 1. A slow grow deals task g to row g % CUBE_T.
+// Host grows up to LINE tasks/thread; active tasks lie in rows below the turn bound.
 
 static void ring_rewind(u64* H, u32 rows) {
   Term keep[RING_LEN];
@@ -6090,11 +6089,21 @@ function run_clo(j) {
   return f;
 }
 
+function run_cps(f, a, k) {
+  return {$: "$CPS", f: f.j?.f === f ? f.j : f, a, k};
+}
+
 function run_loop(r) {
-  while (r !== null && typeof r === "object" && r.$ === "$JMP") {
-    r = r.f(r.x);
+  const stk = [];
+  for (;;) {
+    while (r !== null && typeof r === "object") {
+      if (r.$ === "$JMP") { r = r.f(r.x); continue; }
+      if (r.$ === "$CPS") { if (r.k) stk.push(r.k); r = r.f(...r.a); continue; }
+      break;
+    }
+    if (stk.length === 0) return r;
+    r = stk.pop()(r);
   }
-  return r;
 }
 
 function run_lib(f, n) {
