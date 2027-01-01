@@ -522,6 +522,70 @@ function cc_find(gpu: boolean): string {
 // on Linux it links the X11 (plus libdl, for dlopen before glibc 2.34) and
 // ALSA libraries it includes.
 // The GPU program's build runs without the user's $BENDRTS.
+// Separate/incremental C build: splits host WL_CASE segments into content-cached
+// parallel .o units (with ccache + lld when available), zero runtime perf change.
+async function cli_build_split(bin: string, c: string, cc: string,
+  libs: string[]): Promise<boolean> {
+  const sAt = c.indexOf("// Segments\n// ========");
+  const mAt = c.indexOf("\n// Monk\n// ====");
+  if (sAt < 0 || mAt < 0) return false;
+  const segSlice = c.slice(sAt, mAt)
+    .replace(/#if DEVICE[\s\S]*?#endif\n?/g, "")
+    .replace(/^#if !DEVICE\n|^#endif\n?/gm, "");
+  const rawSegs = segSlice.split(/(?=  WL_CASE\()/).slice(1);
+  if (rawSegs.length < 4 && process.env.BEND_SPLIT !== "1") return false;
+  const head = c.slice(0, sAt)
+    .replace("#define WL_FN      FAR PRESERVE(preserve_none) Term",
+      "#define WL_FN      __attribute__((noinline)) PRESERVE(preserve_none) Term")
+    .replace("static const WlFn wl_tab[] = { WL_TABLE };", "extern const WlFn wl_tab[];")
+    .replace(/^static (u64\*\s+CORPUS|u64\s+ALC\[[^\]]+\]\[[^\]]+\][^;]*|u32\s+KEEP_WORDS|u32\s+CUBE_LOG\s*=\s*7|u32\s+bank_lock|Term f32_show\([^)]*\)|Term f32_read\([^)]*\)|bool corpus_grow\([^)]*\));/gm,
+      (_, d) => "extern " + d.replace(/\s*=\s*7$/, "") + ";");
+  const tail = c.slice(mAt)
+    .replace(/^(static )(Term f32_show|Term f32_read|bool corpus_grow)\(/gm, "$2(");
+  const rtDefs = "u64* CORPUS;\nu64 ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));\n"
+    + "u32 KEEP_WORDS;\nu32 CUBE_LOG = 7;\nu32 bank_lock;\n"
+    + "#define WL_X(F) WL_##F,\nconst WlFn wl_tab[] = { WL_TABLE };\n#undef WL_X\n";
+  const cache = process.env.BEND_OBJ_CACHE
+    ?? (fs.existsSync("/dev/shm") ? "/dev/shm/bend-obj" : path.join(os.tmpdir(), "bend-obj"));
+  fs.mkdirSync(cache, { recursive: true });
+  const hHash = crypto.createHash("sha256").update(cc + "\0" + head).digest("hex").slice(0, 16);
+  const hFile = path.join(cache, `h_${hHash}.h`);
+  if (!fs.existsSync(hFile)) fs.writeFileSync(hFile, head);
+  const chunks = Math.min(os.cpus().length, Math.max(1, Math.ceil(rawSegs.length / 4)));
+  const units: string[] = [rtDefs + tail];
+  const per = Math.ceil(rawSegs.length / chunks);
+  for (let i = 0; i < rawSegs.length; i += per) {
+    units.push(rawSegs.slice(i, i + per).join("\n"));
+  }
+  const hasCcache = Safe.run_read("ccache", ["--version"])[0].status === 0;
+  const hasLld = Safe.run_read("ld.lld", ["--version"])[0].status === 0;
+  const objs: string[] = [];
+  const jobs: Promise<void>[] = [];
+  for (const body of units) {
+    const src = `#include "${hFile}"\n${body}\n`;
+    const uHash = crypto.createHash("sha256").update(hHash + "\0" + body).digest("hex").slice(0, 20);
+    const oFile = path.join(cache, `u_${uHash}.o`);
+    objs.push(oFile);
+    if (fs.existsSync(oFile)) continue;
+    const cFile = path.join(cache, `u_${uHash}.c`);
+    fs.writeFileSync(cFile, src);
+    const cmd = hasCcache ? "ccache" : cc;
+    const args = [...(hasCcache ? [cc] : []), "-std=c11", "-O3", "-Wno-unused-function",
+      "-c", cFile, "-o", oFile];
+    jobs.push(new Promise((res, rej) => {
+      const p = child.spawn(cmd, args, { stdio: "inherit" });
+      p.on("close", (code) => code === 0 ? res() : rej("Error: split compile failed"));
+      p.on("error", () => rej("Error: split compile spawn failed"));
+    }));
+  }
+  await Promise.all(jobs);
+  const linkArgs = [...(hasLld ? ["-fuse-ld=lld"] : []), ...objs,
+    "-lpthread", "-lm", ...libs, "-o", path.resolve(bin)];
+  const lr = child.spawnSync(cc, linkArgs, { stdio: "inherit" });
+  if (lr.status !== 0) throw "Error: " + path.basename(cc) + " failed to link " + bin;
+  return true;
+}
+
 async function cli_build(bin: string, file: string): Promise<void> {
   const c     = fs.readFileSync(file, "utf8");
   const mac   = process.platform === "darwin";
@@ -539,6 +603,10 @@ async function cli_build(bin: string, file: string): Promise<void> {
     ? ["-x", "objective-c", "-fobjc-arc", "-fmodules"] : [];
   const libs  = [["X11", "X11", "dl"], ["alsa", "asound"]].flatMap(([h, ...ls]) =>
     !mac && c.includes("#include <" + h + "/") ? ls.map((l) => "-l" + l) : []);
+  if (!bangs && objc.length === 0 && process.env.BEND_SPLIT !== "0"
+    && await cli_build_split(bin, c, cc, libs)) {
+    return;
+  }
   const cpu = [...objc, "-std=c11", "-O3", file, "-lpthread", "-lm",
     ...libs, "-o", path.resolve(bin)];
   const gpu = mac ? ["-DBEND_METAL=1", ...cpu]
