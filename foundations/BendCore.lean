@@ -19,3 +19,7 @@ import BendCore.Proof.Ramsey
 import BendCore.Proof.SCTGraph
 import BendCore.Proof.SCT
 import BendCore.Proof.Assembly
+import BendCore.Align.Eta
+import BendCore.Align.Handles
+import BendCore.Align.Primitives
+import BendCore.Align.Elaborate
