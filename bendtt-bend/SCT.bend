@@ -862,41 +862,253 @@ def call_arcs_cols(cols: List<&2, Bool>, +g: Guard, +max_dst: U32, +ys: List<&2,
         case False{}:
           call_arcs_cols(rest, g, max_dst, ys, U32.add(a, 1))
 
-def call_edge_lookup(m: Maybe<&2, S.IDef>, g: Guard, ys: List<&2, S.Arg>) -> List<&2, Edge>:
+# ---- O(1) 12-bit U32Set for linear-time O(E) acyclic-core pruning ----
+
+type U32Set is Data:
+  USEmpty{}
+  USLeaf{xs: List<&2, U32>}
+  USNode{l: U32Set, r: U32Set}
+
+def us_pick(z: Bool, l: U32Set, r: U32Set) -> U32Set:
+  match z:
+    case True{}:
+      l
+    case False{}:
+      r
+
+def us_has_go(depth: Nat, s: U32Set, +k: U32, +rem: U32) -> Bool:
+  match depth:
+    case 0n:
+      match s:
+        case USLeaf{xs}:
+          S.u32_list_has(xs, k)
+        case _:
+          False{}
+    case 1n+d:
+      match s:
+        case USEmpty{}:
+          False{}
+        case USLeaf{xs}:
+          S.u32_list_has(xs, k)
+        case USNode{l, r}:
+          us_has_go(d, us_pick(U32.is_eq(U32.and(rem, 1), 0), l, r), k, U32.shr(rem))
+
+def us_has(s: U32Set, +k: U32) -> Bool:
+  us_has_go(12n, s, k, k)
+
+type USZip is Data:
+  UZL{r: U32Set}
+  UZR{l: U32Set}
+
+def us_unzip(zs: List<&2, USZip>, s: U32Set) -> U32Set:
+  match zs:
+    case Nil{}:
+      s
+    case Con{UZL{r}, rest}:
+      us_unzip(rest, USNode{s, r})
+    case Con{UZR{l}, rest}:
+      us_unzip(rest, USNode{l, s})
+
+type USDown is Data:
+  USDown{sub: U32Set, z: USZip}
+
+def us_down(z: Bool, l: U32Set, r: U32Set) -> USDown:
+  match z:
+    case True{}:
+      USDown{l, UZL{r}}
+    case False{}:
+      USDown{r, UZR{l}}
+
+def us_dsub(d: USDown) -> U32Set:
+  match d:
+    case USDown{s, _}:
+      s
+
+def us_dz(d: USDown) -> USZip:
+  match d:
+    case USDown{_, z}:
+      z
+
+def us_leaf_add(has: Bool, k: U32, xs: List<&2, U32>) -> List<&2, U32>:
+  match has:
+    case True{}:
+      xs
+    case False{}:
+      Con{k, xs}
+
+def us_add_go(depth: Nat, s: U32Set, +k: U32, +rem: U32, zs: List<&2, USZip>) -> U32Set:
+  match depth:
+    case 0n:
+      match s:
+        case USLeaf{+xs}:
+          us_unzip(zs, USLeaf{us_leaf_add(S.u32_list_has(xs, k), k, xs)})
+        case _:
+          us_unzip(zs, USLeaf{Con{k, Nil{}}})
+    case 1n+d:
+      match s:
+        case USNode{l, r}:
+          +dn = us_down(U32.is_eq(U32.and(rem, 1), 0), l, r)
+          us_add_go(d, us_dsub(dn), k, U32.shr(rem), Con{us_dz(dn), zs})
+        case _:
+          +dn = us_down(U32.is_eq(U32.and(rem, 1), 0), USEmpty{}, USEmpty{})
+          us_add_go(d, us_dsub(dn), k, U32.shr(rem), Con{us_dz(dn), zs})
+
+def us_add(s: U32Set, +k: U32) -> U32Set:
+  us_add_go(12n, s, k, k, Nil{})
+
+type BareEdge is Data:
+  BareEdge{src: U32, dst: U32}
+
+type BarePrune is Data:
+  BarePrune{es: List<&2, BareEdge>, changed: Bool}
+
+def bare_ins_in(es: List<&2, BareEdge>, acc: U32Set) -> U32Set:
+  match es:
+    case Nil{}:
+      acc
+    case Con{BareEdge{_, d}, rest}:
+      bare_ins_in(rest, us_add(acc, d))
+
+def bare_ins_out(es: List<&2, BareEdge>, acc: U32Set) -> U32Set:
+  match es:
+    case Nil{}:
+      acc
+    case Con{BareEdge{s, _}, rest}:
+      bare_ins_out(rest, us_add(acc, s))
+
+def bare_prune_comb(keep: Bool, e: BareEdge, r: BarePrune) -> BarePrune:
+  match keep:
+    case True{}:
+      match r:
+        case BarePrune{es, ch}:
+          BarePrune{Con{e, es}, ch}
+    case False{}:
+      match r:
+        case BarePrune{es, _}:
+          BarePrune{es, True{}}
+
+def bare_prune_step(es: List<&2, BareEdge>, +ins: U32Set, +outs: U32Set) -> BarePrune:
+  match es:
+    case Nil{}:
+      BarePrune{Nil{}, False{}}
+    case Con{BareEdge{+s, +d}, rest}:
+      keep = Bool.and(us_has(ins, s), us_has(outs, d))
+      bare_prune_comb(keep, BareEdge{s, d}, bare_prune_step(rest, ins, outs))
+
+def bare_prune_go(fuel: Nat, st: BarePrune) -> List<&2, BareEdge>:
+  match fuel:
+    case 0n:
+      match st:
+        case BarePrune{es, _}:
+          es
+    case 1n+f:
+      match st:
+        case BarePrune{es, False{}}:
+          es
+        case BarePrune{+es, True{}}:
+          ins = bare_ins_in(es, USEmpty{})
+          outs = bare_ins_out(es, USEmpty{})
+          bare_prune_go(f, bare_prune_step(es, ins, outs))
+
+def bare_add_ref(m: Maybe<&2, U32>, self: U32, acc: List<&2, BareEdge>) -> List<&2, BareEdge>:
+  match m:
+    case None{}:
+      acc
+    case Some{j}:
+      Con{BareEdge{self, j}, acc}
+
+# Pass 1: O(N) bare call-graph extraction (skips Q0 subterms, zero pat_cmp, zero term_size, accumulator-passing!)
+def bare_refs(t: S.Term, +bk: S.Book, +self: U32, acc: List<&2, BareEdge>) -> List<&2, BareEdge>:
+  match t:
+    case S.TRef{k}:
+      bare_add_ref(S.book_index(bk, k), self, acc)
+    case S.TAnn{x, _}:
+      bare_refs(x, bk, self, acc)
+    case S.TLet{q, v, f}:
+      match q:
+        case S.Q0{}:
+          bare_refs(f, bk, self, acc)
+        case _:
+          bare_refs(v, bk, self, bare_refs(f, bk, self, acc))
+    case S.TLam{_, f}:
+      bare_refs(f, bk, self, acc)
+    case S.TApp{q, f, x}:
+      match q:
+        case S.Q0{}:
+          bare_refs(f, bk, self, acc)
+        case _:
+          bare_refs(f, bk, self, bare_refs(x, bk, self, acc))
+    case S.TTup{q, a, b}:
+      match q:
+        case S.Q0{}:
+          bare_refs(b, bk, self, acc)
+        case _:
+          bare_refs(a, bk, self, bare_refs(b, bk, self, acc))
+    case S.TPrj{h}:
+      bare_refs(h, bk, self, acc)
+    case S.TMat{_, h, m}:
+      bare_refs(h, bk, self, bare_refs(m, bk, self, acc))
+    case S.TRwt{e, _, f}:
+      bare_refs(e, bk, self, bare_refs(f, bk, self, acc))
+    case S.TMin{a, b}:
+      bare_refs(a, bk, self, bare_refs(b, bk, self, acc))
+    case _:
+      acc
+
+def bare_book_go(ds: List<&2, S.Def>, +bk: S.Book, +i: U32, acc: List<&2, BareEdge>) -> List<&2, BareEdge>:
+  match ds:
+    case Nil{}:
+      acc
+    case Con{S.Def{_, _, v, _}, rest}:
+      bare_book_go(rest, bk, U32.add(i, 1), bare_refs(v, bk, i, acc))
+
+def cyclic_nodes_of(+bk: S.Book) -> U32Set:
+  all_e = bare_book_go(S.book_defs(bk), bk, 0, Nil{})
+  cyc_e = bare_prune_go(512n, BarePrune{all_e, True{}})
+  bare_ins_out(cyc_e, USEmpty{})
+
+def call_edge_if(keep: Bool, self: U32, j: U32, cols: List<&2, Bool>, g: Guard, dv: S.Term, ys: List<&2, S.Arg>) -> List<&2, Edge>:
+  match keep:
+    case True{}:
+      Con{edge_norm(Edge{self, j, call_arcs_cols(cols, g, term_size(dv), ys, 0)}), Nil{}}
+    case False{}:
+      Nil{}
+
+def call_edge_lookup(m: Maybe<&2, S.IDef>, g: Guard, ys: List<&2, S.Arg>, cyc: U32Set) -> List<&2, Edge>:
   match m:
     case None{}:
       Nil{}
-    case Some{S.IDef{j, S.Def{_, _, dv, _}}}:
+    case Some{S.IDef{+j, S.Def{_, _, dv, _}}}:
       match g:
         case Guard{bk, +self, +cols, tags, hits}:
-          Con{edge_norm(Edge{self, j, call_arcs_cols(cols, Guard{bk, self, cols, tags, hits}, term_size(dv), ys, 0)}), Nil{}}
+          call_edge_if(us_has(cyc, j), self, j, cols, Guard{bk, self, cols, tags, hits}, dv, ys)
 
-def call_edge_h(p: S.Term & List<&2, S.Arg>, g: Guard) -> List<&2, Edge>:
+def call_edge_h(p: S.Term & List<&2, S.Arg>, g: Guard, cyc: U32Set) -> List<&2, Edge>:
   (h, ys) = p
   match h:
     case S.TRef{k}:
       match g:
         case Guard{+bk, self, cols, tags, hits}:
-          call_edge_lookup(S.book_get_idef(bk, k), Guard{bk, self, cols, tags, hits}, ys)
+          call_edge_lookup(S.book_get_idef(bk, k), Guard{bk, self, cols, tags, hits}, ys, cyc)
     case _:
       Nil{}
 
-def call_edge(g: Guard, t: S.Term) -> List<&2, Edge>:
-  call_edge_h(S.term_unspine(t, Nil{}), g)
+def call_edge(g: Guard, t: S.Term, cyc: U32Set) -> List<&2, Edge>:
+  call_edge_h(S.term_unspine(t, Nil{}), g, cyc)
 
-def extract_live_if(cond: Bool, g: Guard, t: S.Term) -> List<&2, Edge>:
+def extract_live_if(cond: Bool, g: Guard, t: S.Term, cyc: U32Set) -> List<&2, Edge>:
   match cond:
     case True{}:
-      call_edge(g, t)
+      call_edge(g, t, cyc)
     case False{}:
       Nil{}
 
-def ext_node_here(is_node: Bool, top: Bool, g: Guard, q: S.Quan, f: S.Term, v: U32) -> List<&2, Edge>:
+def ext_node_here(is_node: Bool, top: Bool, g: Guard, q: S.Quan, f: S.Term, v: U32, cyc: U32Set) -> List<&2, Edge>:
   match is_node:
     case True{}:
       Nil{}
     case False{}:
-      extract_live_if(top, g, S.TApp{q, f, S.TVar{v}})
+      extract_live_if(top, g, S.TApp{q, f, S.TVar{v}}, cyc)
 
 def ext_node_ps(is_node: Bool, g: Guard, v: U32, ps: List<&2, Maybe<&2, TagVal>>) -> List<&2, Maybe<&2, TagVal>>:
   match is_node:
@@ -920,23 +1132,23 @@ def next_ps(nr: NextRes) -> List<&2, Maybe<&2, TagVal>>:
     case NextRes{_, _, ps}:
       ps
 
-def extract_go(t: S.Term, is_tree: Bool, +g: Guard, ps: List<&2, Maybe<&2, TagVal>>, top: Bool) -> List<&2, Edge>:
+def extract_go(t: S.Term, is_tree: Bool, +g: Guard, ps: List<&2, Maybe<&2, TagVal>>, top: Bool, +cyc: U32Set) -> List<&2, Edge>:
   match t:
     case S.TLam{q, f}:
       match is_tree:
         case True{}:
           +nr = guard_next(ps, g, S.q_live(q))
-          extract_go(f, True{}, guard_bind(next_guard(nr), next_tag(nr)), next_ps(nr), True{})
+          extract_go(f, True{}, guard_bind(next_guard(nr), next_tag(nr)), next_ps(nr), True{}, cyc)
         case False{}:
-          extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{})
+          extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{}, cyc)
     case S.TPrj{h}:
       match is_tree:
         case True{}:
           +nr = guard_next(ps, g, True{})
           +p = next_tag(nr)
-          extract_go(h, True{}, next_guard(nr), Con{tag_step(p, False{}), Con{tag_step(p, True{}), next_ps(nr)}}, True{})
+          extract_go(h, True{}, next_guard(nr), Con{tag_step(p, False{}), Con{tag_step(p, True{}), next_ps(nr)}}, True{}, cyc)
         case False{}:
-          extract_go(h, False{}, g, Nil{}, True{})
+          extract_go(h, False{}, g, Nil{}, True{}, cyc)
     case S.TMat{k, h, m}:
       match is_tree:
         case True{}:
@@ -944,11 +1156,11 @@ def extract_go(t: S.Term, is_tree: Bool, +g: Guard, ps: List<&2, Maybe<&2, TagVa
           +p = next_tag(nr)
           +g2 = next_guard(nr)
           +ps2 = next_ps(nr)
-          eh = extract_go(h, True{}, guard_add_hit(p, g2, k), ps2, True{})
-          em = extract_go(m, True{}, g2, Con{p, ps2}, True{})
+          eh = extract_go(h, True{}, guard_add_hit(p, g2, k), ps2, True{}, cyc)
+          em = extract_go(m, True{}, g2, Con{p, ps2}, True{}, cyc)
           append_edges(eh, em)
         case False{}:
-          append_edges(extract_go(h, False{}, g, Nil{}, True{}), extract_go(m, False{}, g, Nil{}, True{}))
+          append_edges(extract_go(h, False{}, g, Nil{}, True{}, cyc), extract_go(m, False{}, g, Nil{}, True{}, cyc))
     case S.TEfq{}:
       Nil{}
     case S.TApp{+q, +f, x}:
@@ -959,68 +1171,76 @@ def extract_go(t: S.Term, is_tree: Bool, +g: Guard, ps: List<&2, Maybe<&2, TagVa
               match is_tree:
                 case True{}:
                   +is_node = S.term_head_takes(f)
-                  here = ext_node_here(is_node, True{}, g, S.Q0{}, f, v)
-                  rest = extract_go(f, is_node, g, ext_node_ps(is_node, g, v, ps), False{})
+                  here = ext_node_here(is_node, True{}, g, S.Q0{}, f, v, cyc)
+                  rest = extract_go(f, is_node, g, ext_node_ps(is_node, g, v, ps), False{}, cyc)
                   append_edges(here, rest)
                 case False{}:
-                  here = extract_live_if(top, g, S.TApp{S.Q0{}, f, S.TVar{v}})
-                  append_edges(here, extract_go(f, False{}, g, Nil{}, False{}))
+                  here = extract_live_if(top, g, S.TApp{S.Q0{}, f, S.TVar{v}}, cyc)
+                  append_edges(here, extract_go(f, False{}, g, Nil{}, False{}, cyc))
             case x2:
-              here = extract_live_if(top, g, S.TApp{S.Q0{}, f, x2})
-              append_edges(here, extract_go(f, False{}, g, Nil{}, False{}))
+              here = extract_live_if(top, g, S.TApp{S.Q0{}, f, x2}, cyc)
+              append_edges(here, extract_go(f, False{}, g, Nil{}, False{}, cyc))
         case q2:
           match x:
             case S.TVar{+v}:
               match is_tree:
                 case True{}:
                   +is_node = S.term_head_takes(f)
-                  here = ext_node_here(is_node, True{}, g, q2, f, v)
-                  rest = extract_go(f, is_node, g, ext_node_ps(is_node, g, v, ps), False{})
+                  here = ext_node_here(is_node, True{}, g, q2, f, v, cyc)
+                  rest = extract_go(f, is_node, g, ext_node_ps(is_node, g, v, ps), False{}, cyc)
                   append_edges(here, rest)
                 case False{}:
-                  here = extract_live_if(top, g, S.TApp{q2, f, S.TVar{v}})
-                  append_edges(here, extract_go(f, False{}, g, Nil{}, False{}))
+                  here = extract_live_if(top, g, S.TApp{q2, f, S.TVar{v}}, cyc)
+                  append_edges(here, extract_go(f, False{}, g, Nil{}, False{}, cyc))
             case x2:
               +x3 = x2
-              here = extract_live_if(top, g, S.TApp{q2, f, x3})
-              ef = extract_go(f, False{}, g, Nil{}, False{})
-              append_edges(here, append_edges(ef, extract_go(x3, False{}, g, Nil{}, True{})))
+              here = extract_live_if(top, g, S.TApp{q2, f, x3}, cyc)
+              ef = extract_go(f, False{}, g, Nil{}, False{}, cyc)
+              append_edges(here, append_edges(ef, extract_go(x3, False{}, g, Nil{}, True{}, cyc)))
     case S.TRef{k}:
-      extract_live_if(top, g, S.TRef{k})
+      extract_live_if(top, g, S.TRef{k}, cyc)
     case S.TAnn{x, _}:
-      extract_go(x, False{}, g, Nil{}, True{})
+      extract_go(x, False{}, g, Nil{}, True{}, cyc)
     case S.TLet{q, v, f}:
       match q:
         case S.Q0{}:
-          extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{})
+          extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{}, cyc)
         case _:
-          append_edges(extract_go(v, False{}, g, Nil{}, True{}), extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{}))
+          append_edges(extract_go(v, False{}, g, Nil{}, True{}, cyc), extract_go(f, False{}, guard_bind(g, None{}), Nil{}, True{}, cyc))
     case S.TTup{q, a, b}:
       match q:
         case S.Q0{}:
-          extract_go(b, False{}, g, Nil{}, True{})
+          extract_go(b, False{}, g, Nil{}, True{}, cyc)
         case _:
-          append_edges(extract_go(a, False{}, g, Nil{}, True{}), extract_go(b, False{}, g, Nil{}, True{}))
+          append_edges(extract_go(a, False{}, g, Nil{}, True{}, cyc), extract_go(b, False{}, g, Nil{}, True{}, cyc))
     case S.TRwt{e, _, f}:
-      append_edges(extract_go(e, False{}, g, Nil{}, True{}), extract_go(f, False{}, g, Nil{}, True{}))
+      append_edges(extract_go(e, False{}, g, Nil{}, True{}, cyc), extract_go(f, False{}, g, Nil{}, True{}, cyc))
     case S.TMin{a, b}:
-      append_edges(extract_go(a, False{}, g, Nil{}, True{}), extract_go(b, False{}, g, Nil{}, True{}))
+      append_edges(extract_go(a, False{}, g, Nil{}, True{}, cyc), extract_go(b, False{}, g, Nil{}, True{}, cyc))
     case _:
       Nil{}
 
-def extract_tree(t: S.Term, g: Guard, ps: List<&2, Maybe<&2, TagVal>>) -> List<&2, Edge>:
-  extract_go(t, True{}, g, ps, True{})
+def book_def_edges(keep: Bool, v: S.Term, bk: S.Book, i: U32, cyc: U32Set) -> List<&2, Edge>:
+  match keep:
+    case True{}:
+      extract_go(v, True{}, Guard{bk, i, Nil{}, Nil{}, Nil{}}, Nil{}, True{}, cyc)
+    case False{}:
+      Nil{}
 
-def book_edges_from(ds: List<&2, S.Def>, +bk: S.Book, +i: U32) -> List<&2, Edge>:
+def book_edges_from(ds: List<&2, S.Def>, +bk: S.Book, +i: U32, +cyc: U32Set) -> List<&2, Edge>:
   match ds:
     case Nil{}:
       Nil{}
     case Con{S.Def{_, _, v, _}, rest}:
-      es = extract_tree(v, Guard{bk, i, Nil{}, Nil{}, Nil{}}, Nil{})
-      append_edges(es, book_edges_from(rest, bk, U32.add(i, 1)))
+      es = book_def_edges(us_has(cyc, i), v, bk, i, cyc)
+      append_edges(es, book_edges_from(rest, bk, U32.add(i, 1), cyc))
 
-def book_edges(+bk: S.Book) -> List<&2, Edge>:
-  book_edges_from(S.book_defs(bk), bk, 0)
+def sct_check_cyc(cyc: U32Set, +bk: S.Book) -> Bool:
+  match cyc:
+    case USEmpty{}:
+      True{}
+    case non_empty:
+      check_edges(book_edges_from(S.book_defs(bk), bk, 0, non_empty))
 
-def sct_check_edges(bk: S.Book) -> Bool:
-  check_edges(book_edges(bk))
+def sct_check_edges(+bk: S.Book) -> Bool:
+  sct_check_cyc(cyclic_nodes_of(bk), bk)

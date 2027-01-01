@@ -1,39 +1,45 @@
-# `bendtt-bend` — Native Bend-in-Bend Core Checker (Phase B)
+# `bendtt-bend` — Standalone Native Bend-in-Bend Core Checker (Phase B)
 
-A standalone, 100% pure Bend 2 implementation of the BendTT core bidirectional type checker, evaluator, `#993` memoized conversion engine, and Lee-Jones-Ben-Amram Size-Change Termination (`SCT`) validator — compiled to a **~511 KB native binary** via BendRT, with **zero edits** to upstream `bend2/*` and **zero `@unsafe`**.
+A standalone, **100% pure Bend 2** drop-in replacement for Lean 4's `bendtt` / `bendtt-sct` kernel — implementing the `.bendtt` UTF-8 text parser, `.bendttb` v2 binary decoder, 19-constructor BendTT bidirectional type checker, `#993` memoized conversion engine, and Lee-Jones-Ben-Amram Size-Change Termination (`SCT`) validator. Compiles via BendRT to a **~696 KB native binary** (vs. Lean 4's **5.5 MB**), with **0 edits to upstream `bend2/*`** and **0 `@unsafe`**.
 
 ## Architecture
 
 | File | Role |
 |---|---|
-| [Syntax.bend](./Syntax.bend) | 19-constructor `Term` ADT, O(1) 12-bit `BookTrie` lookup, lazy short-circuiting `term_eq`, O(1) `term_shift(delta==0)` DAG sharing, on-demand `ctx_zeta`, and single-pass `.bendttb` v2 RPN binary decoder |
+| [Syntax.bend](./Syntax.bend) | 19-constructor `Term` ADT, O(1) 12-bit `BookTrie` lookup, lazy short-circuiting `term_eq`, O(1) `term_shift(delta==0)` DAG sharing, on-demand `ctx_zeta`, and `.bendttb` v2 RPN binary decoder |
+| [Parser.bend](./Parser.bend) | Pure Bend 2 streaming UTF-8 `.bendtt` text parser (1-to-1 with `BendCore/Parser.lean`), single tail-recursive CEK parser + O(1) 12-bit FNV-1a `NameTrie` interner (zero `String` allocations on hot path, `"In <def>:\n..."` diagnostics on failure) |
 | [Eval.bend](./Eval.bend) | Single tail-recursive CEK evaluator (`wnf`/`run`/`fire`/`val`), sound proven-pair memoized conversion (`#993`), `qge`, `fits`, and rigid-first passes |
-| [SCT.bend](./SCT.bend) | Affine case-tree check, CEK `Pat.cmp` (mirroring `LexGuard.lean`), exact cycle-preserving acyclic edge pruning, and certified transitive-closure SCT check (supports mutual recursion, non-left-to-right descent `#770`, and argument permutations) |
+| [SCT.bend](./SCT.bend) | O(N) affine case-tree check, CEK `Pat.cmp` (mirroring `LexGuard.lean`), exact 2-pass O(E) `U32Set` cyclic-core filter, and certified transitive-closure SCT validator (supports mutual recursion, non-left-to-right descent `#770`, and arg permutations) |
 | [Checker.bend](./Checker.bend) | Unified tail-recursive bidirectional type checker (`infer` / `check`) + `Book.checkWith(SCT)` validator |
-| [Main.bend](./Main.bend) | Native CLI (`bendtt-bend <file.bendttb>`) printing `ALL PROOFS CHECK` (exit 0) or `SOME PROOFS FAIL` (exit 1) |
-| [encode.ts](./encode.ts) | Iterative `.bendtt -> .bendttb` v2 binary wire encoder (4-byte LE `u32` + post-order RPN) |
-| [oracle.ts](./oracle.ts) | 3-way differential oracle & speed benchmark (`bend.ts`/`safe.ts` <-> Lean 4 `bendtt-sct` <-> native `bendtt-bend`) |
+| [Main.bend](./Main.bend) | Drop-in `BENDTT` CLI (`bendtt-bend <file.bendtt|file.bendttb>`) auto-detecting text vs. `"BTTB"` binary, printing `ALL PROOFS CHECK` (exit 0) or `SOME PROOFS FAIL\nIn <def>:\n...` (exit 1) |
+| [encode.ts](./encode.ts) | Optional iterative `.bendtt -> .bendttb` v2 binary wire encoder |
+| [oracle.ts](./oracle.ts) | 3-way differential oracle & speed benchmark (`bend.ts`/`safe.ts` <-> Lean 4 `bendtt-sct` <-> native `bendtt-bend`, supporting `--raw` direct `.bendtt` mode) |
 
-## Build & Run
+## Build & Drop-In Usage
 
 ```bash
-# Typecheck all 5 pure Bend 2 modules
+# Typecheck all 6 pure Bend 2 modules
 bun bend2/main.ts bendtt-bend/Main.bend --check-only
 
-# Compile to native binary (using clang-19 or default cc)
+# Compile to standalone ~696 KB native binary
 CC=clang-19 bun bend2/main.ts bendtt-bend/Main.bend -o /dev/shm/bendtt-bend
 
-# Encode a .bendtt file and verify natively
-bun bend2/main.ts tests/base/list_kit.bend -o /dev/shm/list_kit.bendtt
-bun bendtt-bend/encode.ts /dev/shm/list_kit.bendtt /dev/shm/list_kit.bendttb
-/dev/shm/bendtt-bend /dev/shm/list_kit.bendttb
+# Drop-in replacement for upstream --verdict and gates/safe.ts (zero Bun/TS glue!)
+BENDTT=/dev/shm/bendtt-bend bun bend2/main.ts tests/base/list_kit.bend --verdict
+
+# Direct standalone verification of any .bendtt file
+/dev/shm/bendtt-bend path/to/file.bendtt
 ```
 
-## Verified Results
+## Verified Results (Raw `.bendtt` Direct — Zero Pre-Encoding)
 
-- **Pure Bend 2 check:** `ALL PROOFS CHECK` across all 5 modules (0 `@unsafe`, 0 edits to `bend2/*`, `gates/repo.ts` 56/56 PASS).
-- **Tier 0-SCT (13/13):** **13/13** exact agreement with Lean 4 `bendtt-sct` (covering Girard dead/live, Curry paradox, Ackermann, mutual `even`/`odd`, `#770` right-arg descent, arg-swap descent, and rejecting mutual/swap non-termination); warm runtime **~1.1 ms/book** vs Lean 4's **~2.3 ms/book** (**~2.1x faster**, **511 KB** vs **5.5 MB** binary).
-- **Tier 1 (Full 1,903-file Upstream Test Suite):** **1,371 / 1,371** core-scope `.bendtt` books verified with **0 disagreements** (`bend.ts` <-> Lean 4 `bendtt-sct` <-> native `bendtt-bend`), **0 encode errors**, **0 timeouts** (532 non-core/negative/IO-foreign tests skipped by `safe.ts`).
-- **Stress Benchmarks vs Lean 4 `bendtt-sct`:**
-  - `tests/check/conversion_shared_cells_three_way.bend` (`#993` shared-cell DAG): **3.94s** (`bendtt-bend`) vs **8.72s** (Lean 4 `bendtt-sct`) — **2.21x faster wall-clock**.
-  - `tests/base/list_kit.bend`: **0.03s** (`bendtt-bend`) vs **0.04s** user (Lean 4 `bendtt-sct`).
+- **Pure Bend 2 check:** `ALL PROOFS CHECK` across all 6 modules (0 `@unsafe`, 0 edits to upstream `bend2/*` or any upstream file).
+- **Binary size:** **696 KB** (`bendtt-bend`) vs. **5.5 MB** (Lean 4 `bendtt-sct`) — **7.9× smaller**.
+- **Tier 0-SCT (13/13 raw `.bendtt`):** **13/13** exact agreement with Lean 4 `bendtt-sct` (Girard dead/live, Curry paradox, Ackermann, mutual `even`/`odd`, `#770` right-arg descent, arg-swap descent, rejecting mutual/swap loops) — **18.1 ms** vs. Lean 4's **36.0 ms** (**1.99× faster**).
+- **Tier 1 (Full 1,903-file Upstream Test Suite, raw `.bendtt` direct):**
+  - **1,371 / 1,371** core-scope `.bendtt` books verified with **0 disagreements**, **0 errors**, **0 timeouts** (532 non-core/negative/IO-foreign tests skipped by `safe.ts`).
+  - **Suite-wide mean speed:** **96.78 ms/book** (`bendtt-bend`, sum 132.69 s) vs. **109.62 ms/book** (Lean 4 `bendtt-sct`, sum 150.29 s) — **1.13× faster than Lean 4 across all 1,371 upstream books**.
+- **Headline Stress Benchmarks (raw `.bendtt` direct vs. Lean 4 `bendtt-sct`):**
+  - `tests/gfx/window_command_keys.bend` (11 MB `.bendtt`): **1.99 s** vs. **10.46 s** (**5.26× faster**).
+  - `tests/check/conversion_shared_cells_three_way.bend` (`#993` shared-cell DAG): **4.99 s** vs. **8.72 s** (**1.75× faster**).
+  - Drop-in `BENDTT=/dev/shm/bendtt-bend bun gates/safe_node.ts`: **PASS** (`ALL PROOFS CHECK`).

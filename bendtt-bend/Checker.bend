@@ -12,6 +12,7 @@ def FUEL_CHK() -> Nat:
 type ChkRes is Data:
   Ok{}
   Err{msg: String}
+  ErrDef{id: U32, msg: String}
 
 type ChkVal is Data:
   CVUnit{}
@@ -353,6 +354,17 @@ def res_then(r: ChkRes, next: ChkRes) -> ChkRes:
       next
     case Err{m}:
       Err{m}
+    case ErrDef{id, m}:
+      ErrDef{id, m}
+
+def res_tag_def(id: U32, r: ChkRes) -> ChkRes:
+  match r:
+    case Ok{}:
+      Ok{}
+    case Err{m}:
+      ErrDef{id, m}
+    case ErrDef{i, m}:
+      ErrDef{i, m}
 
 def res_need(ok: Bool, msg: String, next: ChkRes) -> ChkRes:
   match ok:
@@ -363,13 +375,14 @@ def res_need(ok: Bool, msg: String, next: ChkRes) -> ChkRes:
 
 def check_def(+bk: S.Book, tb: S.Book, i: U32, d: S.Def) -> ChkRes:
   match d:
-    case S.Def{id, +ty, +v, opq}:
+    case S.Def{+id, +ty, +v, opq}:
       +ck = pick_book(opq, tb, bk)
-      res_need(idx_is(S.book_index(bk, id), i), "duplicate def name",
-        res_then(check_term(ck, ty, S.T1()),
-          res_then(check_term(ck, v, ty),
-            res_need(S.term_closed(v), "def is not closed",
-              res_need(T.affine_tree(v, bk), "affine live check failed", Ok{})))))
+      res_tag_def(id,
+        res_need(idx_is(S.book_index(bk, id), i), "duplicate def name",
+          res_then(check_term(ck, ty, S.T1()),
+            res_then(check_term(ck, v, ty),
+              res_need(S.term_closed(v), "def is not closed",
+                res_need(T.affine_tree(v, bk), "affine live check failed", Ok{}))))))
 
 def check_defs_go(ds: List<&2, S.Def>, +bk: S.Book, +tb: S.Book, +i: U32) -> ChkRes:
   match ds:

@@ -25,7 +25,7 @@ const tier = arg("--tier", "0-sct");
 const bendBin = path.resolve(arg("--bend-bin", "/dev/shm/bendtt-bend"));
 const leanBin = arg("--lean-bin", "");
 const limit = Number(arg("--limit", "0"));
-const benchIters = Number(arg("--iters", "10"));
+const rawMode = process.argv.includes("--raw");
 
 if (!fs.existsSync(bendBin)) {
   console.error(`Missing native bendtt-bend binary: ${bendBin}`);
@@ -209,9 +209,9 @@ function runTier0(): number {
     const fTxt = path.join(TMP, `${tc.name}.bendtt`);
     const fBin = path.join(TMP, `${tc.name}.bendttb`);
     fs.writeFileSync(fTxt, tc.src);
-    fs.writeFileSync(fBin, encodeBendTT(tc.src));
+    if (!rawMode) fs.writeFileSync(fBin, encodeBendTT(tc.src));
 
-    const rb = runBin(bendBin, fBin);
+    const rb = runBin(bendBin, rawMode ? fTxt : fBin);
     bendTotal += rb.ms;
     let leanTag = "";
     let leanAgree = true;
@@ -261,24 +261,28 @@ async function runTier1(): Promise<number> {
         continue;
       }
       const txt = fs.readFileSync(fTxt, "utf8");
-      let binBytes: Uint8Array;
-      const te0 = performance.now();
-      try {
-        binBytes = encodeBendTT(txt);
-      } catch (e: any) {
-        encErr++;
-        bad.push(`ENC ${rel}: ${e?.message || e}`);
-        continue;
+      let bendArg = fTxt;
+      if (!rawMode) {
+        let binBytes: Uint8Array;
+        const te0 = performance.now();
+        try {
+          binBytes = encodeBendTT(txt);
+        } catch (e: any) {
+          encErr++;
+          bad.push(`ENC ${rel}: ${e?.message || e}`);
+          continue;
+        }
+        encMs += performance.now() - te0;
+        fs.writeFileSync(fBin, binBytes);
+        bendArg = fBin;
       }
-      encMs += performance.now() - te0;
-      fs.writeFileSync(fBin, binBytes);
 
-      const rbRaw = await spawnAsync([bendBin, fBin], ROOT, 120000);
+      const rbRaw = await spawnAsync([bendBin, bendArg], ROOT, 120000);
       const rb = { ok: rbRaw.status === 0 && rbRaw.out.includes("ALL PROOFS CHECK"), ...rbRaw };
       bendMs += rb.ms;
       if (rb.status === null) {
         timeoutCount++;
-        bad.push(`TOUT_BEND ${rel} (${binBytes.length}B)`);
+        bad.push(`TOUT_BEND ${rel}`);
         continue;
       }
 
