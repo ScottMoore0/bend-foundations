@@ -2,6 +2,8 @@
 
 Modular, zero-`sorry`, zero-extra-axiom Lean 4 foundational libraries (`v4.34.0`, `Std` only — no Mathlib) supporting formal verification and next-generation design work for Bend, isolated cleanly in `foundations/` with zero modifications to upstream `bendlang/bend` files.
 
+> **Draft Roadmap RFC:** See [`RFC-0001-bend-next-DRAFT.md`](./RFC-0001-bend-next-DRAFT.md) for the draft phased proposal and open architectural sign-off questions.
+
 ## Quick Verification (2 minutes)
 
 Prerequisites: Lean `v4.34.0` (`elan`), Python 3 (`ttok` optional for token-cap bundling), and `bun` (for the fuzzer / local gate).
