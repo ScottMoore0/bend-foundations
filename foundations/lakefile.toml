@@ -1,0 +1,10 @@
+name = "BendCore"
+version = "0.1.0"
+defaultTargets = ["BendCore"]
+
+[[lean_lib]]
+name = "BendCore"
+
+[[lean_exe]]
+name = "bendtt-core"
+root = "BendCore.Main"
