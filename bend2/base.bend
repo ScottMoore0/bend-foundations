@@ -1886,38 +1886,651 @@ def U32.is_even(a: U32) -> Bool:
 # F32
 # ---
 
-law U32.to_f32:
-  for a: U32
-  F32
+def F32.w_bitlen(n: Nat, w: Word(n), +i: Nat, +best: Nat) -> Nat:
+  match n w:
+    case 0n WNil{}:
+      best
+    case 1n+p WCon{False{}, t}:
+      F32.w_bitlen(p, t, 1n+i, best)
+    case 1n+p WCon{True{}, t}:
+      F32.w_bitlen(p, t, 1n+i, i)
 
-law F32.to_u32:
-  for a: F32
-  U32
+def F32.w_split.con(-p: Nat, -m: Nat, h: Bool, r: Word(p) & Word(m)) ->
+  Word(1n+p) & Word(m):
+  (lo, hi) = r
+  (WCon{h, lo}, hi)
 
-law F32.add:
-  for a: F32
-  for b: F32
-  F32
+def F32.w_split(n: Nat, -m: Nat, w: Word(Nat.add(n, m))) -> Word(n) & Word(m):
+  match n:
+    case 0n:
+      (WNil{}, w)
+    case 1n+p:
+      match w:
+        case WCon{h, t}:
+          F32.w_split.con(p, m, h, F32.w_split(p, m, t))
 
-law F32.sub:
-  for a: F32
-  for b: F32
-  F32
+def F32.w_cat(n: Nat, -m: Nat, a: Word(n), b: Word(m)) -> Word(Nat.add(n, m)):
+  match n a:
+    case 0n WNil{}:
+      b
+    case 1n+p WCon{h, t}:
+      WCon{h, F32.w_cat(p, m, t, b)}
 
-law F32.mul:
-  for a: F32
-  for b: F32
-  F32
+def F32.w_take_pad(n: Nat, m: Nat, +w: Word(m)) -> Word(n):
+  match n:
+    case 0n:
+      WNil{}
+    case 1n+np:
+      match m w:
+        case 0n WNil{}:
+          WCon{False{}, Word.zero(np)}
+        case 1n+mp WCon{h, t}:
+          WCon{h, F32.w_take_pad(np, mp, t)}
 
-law F32.div:
-  for a: F32
-  for b: F32
-  F32
+def F32.w_shl_k(n: Nat, +m: Nat, +w: Word(m), k: Nat) -> Word(n):
+  match n:
+    case 0n:
+      WNil{}
+    case 1n+np:
+      match k:
+        case 0n:
+          F32.w_take_pad(1n+np, m, w)
+        case 1n+kp:
+          WCon{False{}, F32.w_shl_k(np, m, w, kp)}
 
-law F32.mod:
-  for a: F32
-  for b: F32
-  F32
+def F32.w_shr_u32(k: Nat, m: Nat, +w: Word(m)) -> U32:
+  match k:
+    case 0n:
+      U32{F32.w_take_pad(32n, m, w)}
+    case 1n+kp:
+      match m w:
+        case 0n WNil{}:
+          0
+        case 1n+mp WCon{h, t}:
+          F32.w_shr_u32(kp, mp, t)
+
+def F32.w_shr_sticky_u32(k: Nat, m: Nat, +w: Word(m), +st: Bool) -> U32:
+  match k:
+    case 0n:
+      U32.or(U32{F32.w_take_pad(32n, m, w)}, Bool.to_u32(st))
+    case 1n+kp:
+      match m w:
+        case 0n WNil{}:
+          Bool.to_u32(st)
+        case 1n+mp WCon{h, t}:
+          F32.w_shr_sticky_u32(kp, mp, t, Bool.or(st, h))
+
+def F32.w_bit(n: Nat, +w: Word(n), k: Nat) -> Bool:
+  match n w:
+    case 0n WNil{}:
+      False{}
+    case 1n+np WCon{h, t}:
+      match k:
+        case 0n:
+          h
+        case 1n+kp:
+          F32.w_bit(np, t, kp)
+
+def F32.w_clear_lo.con(-np: Nat, h: Bool, r: Word(np) & Bool) ->
+  Word(1n+np) & Bool:
+  (t2, any) = r
+  (WCon{False{}, t2}, Bool.or(h, any))
+
+def F32.w_clear_lo(k: Nat, n: Nat, w: Word(n)) -> Word(n) & Bool:
+  match k:
+    case 0n:
+      (w, False{})
+    case 1n+kp:
+      match n w:
+        case 0n WNil{}:
+          (WNil{}, False{})
+        case 1n+np WCon{h, t}:
+          F32.w_clear_lo.con(np, h, F32.w_clear_lo(kp, np, t))
+
+def F32.w_add_bit(n: Nat, w: Word(n), k: Nat) -> Word(n):
+  match n w:
+    case 0n WNil{}:
+      WNil{}
+    case 1n+np WCon{h, t}:
+      match k:
+        case 0n:
+          Word.inc(1n+np, WCon{h, t})
+        case 1n+kp:
+          WCon{h, F32.w_add_bit(np, t, kp)}
+
+def F32.w_rev(n: Nat, w: Word(n), acc: List<&2, Bool>) -> List<&2, Bool>:
+  match n w:
+    case 0n WNil{}:
+      acc
+    case 1n+p WCon{h, t}:
+      F32.w_rev(p, t, h <> acc)
+
+def F32.from_bits(u: U32) -> F32:
+  match u:
+    case U32{w}:
+      F32{w}
+
+def F32.bits(a: F32) -> U32:
+  match a:
+    case F32{w}:
+      U32{w}
+
+def F32.neg(a: F32) -> F32:
+  match a:
+    case F32{w}:
+      F32.from_bits(U32.xor(U32{w}, 2147483648))
+
+def F32.abs(a: F32) -> F32:
+  match a:
+    case F32{w}:
+      F32.from_bits(U32.and(U32{w}, 2147483647))
+
+def F32.qnan() -> F32:
+  F32.from_bits(2143289344)
+
+def F32.unpack.s(s1: Word(1n)) -> Bool:
+  match s1:
+    case WCon{s, WNil{}}:
+      s
+
+def F32.unpack.top(f23: Word(23n), es: Word(8n) & Word(1n)) -> Bool & U32 & U32:
+  (e8, s1) = es
+  (F32.unpack.s(s1),
+    U32{F32.w_take_pad(32n, 8n, e8)},
+    U32{F32.w_take_pad(32n, 23n, f23)})
+
+def F32.unpack.go(ft: Word(23n) & Word(9n)) -> Bool & U32 & U32:
+  (f23, top9) = ft
+  F32.unpack.top(f23, F32.w_split(8n, 1n, top9))
+
+def F32.unpack(a: F32) -> Bool & U32 & U32:
+  match a:
+    case F32{w}:
+      F32.unpack.go(F32.w_split(23n, 9n, w))
+
+def F32.pack(s: Bool, e: U32, f: U32) -> F32:
+  match e f:
+    case U32{ew} U32{fw}:
+      e8 = F32.w_take_pad(8n, 32n, ew)
+      f23 = F32.w_take_pad(23n, 32n, fw)
+      F32{F32.w_cat(23n, 9n, f23, F32.w_cat(8n, 1n, e8, WCon{s, WNil{}}))}
+
+def F32.shl_u32(a: U32, k: Nat) -> U32:
+  match a:
+    case U32{w}:
+      U32{F32.w_shl_k(32n, 32n, w, k)}
+
+def F32.shr_u32(a: U32, k: Nat) -> U32:
+  match a:
+    case U32{w}:
+      F32.w_shr_u32(k, 32n, w)
+
+def F32.shr_sticky_u32(a: U32, k: Nat) -> U32:
+  match a:
+    case U32{w}:
+      F32.w_shr_sticky_u32(k, 32n, w, False{})
+
+def F32.rne_inc(+sig26: U32) -> U32:
+  Bool.to_u32(Bool.and(U32.is_ne(U32.and(sig26, 2), 0),
+    U32.is_ne(U32.and(sig26, 5), 0)))
+
+def F32.round_pack.norm_ovf(+s: Bool, +e: U32, +m: U32, ovf: Bool) -> F32:
+  match ovf:
+    case True{}:
+      F32.pack(s, 255, 0)
+    case False{}:
+      F32.pack(s, U32.sub(e, 256), U32.and(m, 8388607))
+
+def F32.round_pack.norm_carry(+s: Bool, +e: U32, +m: U32, carry: Bool) -> F32:
+  match carry:
+    case True{}:
+      +e2 = U32.inc(e)
+      F32.round_pack.norm_ovf(s, e2, 8388608, U32.is_ge(e2, 511))
+    case False{}:
+      F32.round_pack.norm_ovf(s, e, m, U32.is_ge(e, 511))
+
+def F32.round_pack.sub_carry(+s: Bool, +m: U32, carry: Bool) -> F32:
+  match carry:
+    case True{}:
+      F32.pack(s, 1, 0)
+    case False{}:
+      F32.pack(s, 0, m)
+
+def F32.round_pack.sub(+s: Bool, +e: U32, +sig26: U32, tiny: Bool) -> F32:
+  match tiny:
+    case True{}:
+      F32.pack(s, 0, 0)
+    case False{}:
+      sh = U32.to_nat(U32.sub(257, e))
+      +ss = F32.shr_sticky_u32(sig26, sh)
+      +m = U32.add(F32.shr_u32(ss, 2n), F32.rne_inc(ss))
+      F32.round_pack.sub_carry(s, m, U32.is_ge(m, 8388608))
+
+def F32.round_pack.branch(+s: Bool, +e: U32, +sig26: U32, norm: Bool) -> F32:
+  match norm:
+    case True{}:
+      +m = U32.add(F32.shr_u32(sig26, 2n), F32.rne_inc(sig26))
+      F32.round_pack.norm_carry(s, e, m, U32.is_ge(m, 16777216))
+    case False{}:
+      F32.round_pack.sub(s, e, sig26, U32.is_le(e, 231))
+
+def F32.round_pack(+s: Bool, +e: U32, +sig26: U32) -> F32:
+  F32.round_pack.branch(s, e, sig26, U32.is_ge(e, 257))
+
+def F32.norm_pack.go(+s: Bool, +e: U32, +sig: U32, +bl: Nat, c: Cmp) -> F32:
+  match c:
+    case EQ{}:
+      F32.round_pack(s, e, sig)
+    case LT{}:
+      +d = Nat.sub(26n, bl)
+      F32.round_pack(s, U32.sub(e, U32.from_nat(d)), F32.shl_u32(sig, d))
+    case GT{}:
+      +d = Nat.sub(bl, 26n)
+      F32.round_pack(s, U32.add(e, U32.from_nat(d)), F32.shr_sticky_u32(sig, d))
+
+def F32.norm_pack(+s: Bool, +e: U32, sig: U32) -> F32:
+  match sig:
+    case U32{+sw}:
+      +bl = F32.w_bitlen(32n, sw, 1n, 0n)
+      F32.norm_pack.go(s, e, U32{sw}, bl, Nat.cmp(bl, 26n))
+
+def F32.norm_sig.if(+e: U32, f: U32, sub: Bool) -> U32 & U32:
+  match f sub:
+    case U32{+fw} True{}:
+      bl = F32.w_bitlen(32n, fw, 1n, 0n)
+      +sh = Nat.sub(24n, bl)
+      (U32.sub(129, U32.from_nat(sh)), U32{F32.w_shl_k(32n, 32n, fw, sh)})
+    case U32{fw} False{}:
+      (U32.add(e, 128), U32.or(U32{fw}, 8388608))
+
+def F32.norm_sig(+e: U32, f: U32) -> U32 & U32:
+  F32.norm_sig.if(e, f, U32.is_zero(e))
+
+def U32.to_f32.if(+a: U32, z: Bool) -> F32:
+  match z:
+    case True{}:
+      F32.pack(False{}, 0, 0)
+    case False{}:
+      F32.norm_pack(False{}, 408, a)
+
+def U32.to_f32(a: U32) -> F32:
+  match a:
+    case U32{+w}:
+      U32.to_f32.if(U32{w}, U32.is_zero(U32{w}))
+
+def F32.to_u32.shift(+ea: U32, m: U32, big: Bool) -> U32:
+  match big:
+    case True{}:
+      F32.shl_u32(m, U32.to_nat(U32.sub(ea, 150)))
+    case False{}:
+      F32.shr_u32(m, U32.to_nat(U32.sub(150, ea)))
+
+def F32.to_u32.if(+ea: U32, +fa: U32, ok: Bool) -> U32:
+  match ok:
+    case False{}:
+      0
+    case True{}:
+      F32.to_u32.shift(ea, U32.or(fa, 8388608), U32.is_ge(ea, 150))
+
+def F32.to_u32.go(u: Bool & U32 & U32) -> U32:
+  (sa, ea, fa) = u
+  +e = ea
+  ok = Bool.and(Bool.not(sa), Bool.and(U32.is_ge(e, 127), U32.is_lt(e, 159)))
+  F32.to_u32.if(e, fa, ok)
+
+def F32.to_u32(a: F32) -> U32:
+  F32.to_u32.go(F32.unpack(a))
+
+def F32.add.fin_sub(+sa: Bool, +ea: U32, +siga: U32, +sigb: U32, eq: Bool) -> F32:
+  match eq:
+    case True{}:
+      F32.pack(False{}, 0, 0)
+    case False{}:
+      F32.norm_pack(sa, U32.add(ea, 255), U32.sub(siga, sigb))
+
+def F32.add.fin_comb(+sa: Bool, +sb: Bool, +ea: U32, +siga: U32, +sigb: U32,
+  same: Bool) -> F32:
+  match same:
+    case True{}:
+      F32.norm_pack(sa, U32.add(ea, 255), U32.add(siga, sigb))
+    case False{}:
+      F32.add.fin_sub(sa, ea, siga, sigb, U32.is_eq(siga, sigb))
+
+def F32.add.fin_align(+sa: Bool, +sb: Bool, +ea: U32, +siga: U32, +mb3: U32,
+  +diff: U32, far: Bool) -> F32:
+  match far:
+    case True{}:
+      F32.add.fin_comb(sa, sb, ea, siga, 1, Bool.not(Bool.xor(sa, sb)))
+    case False{}:
+      sigb = F32.shr_sticky_u32(mb3, U32.to_nat(diff))
+      F32.add.fin_comb(sa, sb, ea, siga, sigb, Bool.not(Bool.xor(sa, sb)))
+
+def F32.add.eff(+e: U32, +f: U32, z: Bool) -> U32 & U32:
+  match z:
+    case True{}:
+      (1, f)
+    case False{}:
+      (e, U32.or(f, 8388608))
+
+def F32.add.ord_go(+sa: Bool, +sb: Bool, pa: U32 & U32, pb: U32 & U32) -> F32:
+  (ea2, ma) = pa
+  (eb2, mb) = pb
+  +e = ea2
+  +diff = U32.sub(e, eb2)
+  F32.add.fin_align(sa, sb, e, F32.shl_u32(ma, 3n), F32.shl_u32(mb, 3n),
+    diff, U32.is_gt(diff, 27))
+
+def F32.add.ord(+sa: Bool, +ea: U32, +fa: U32, +sb: Bool, +eb: U32, +fb: U32) -> F32:
+  F32.add.ord_go(sa, sb,
+    F32.add.eff(ea, fa, U32.is_zero(ea)),
+    F32.add.eff(eb, fb, U32.is_zero(eb)))
+
+def F32.add.swap(+sa: Bool, +ea: U32, +fa: U32, +sb: Bool, +eb: U32, +fb: U32,
+  lt: Bool) -> F32:
+  match lt:
+    case True{}:
+      F32.add.ord(sb, eb, fb, sa, ea, fa)
+    case False{}:
+      F32.add.ord(sa, ea, fa, sb, eb, fb)
+
+def F32.add.zero_b(+a: F32, +b: F32, +aa: U32, +ba: U32, +sa: Bool, +ea: U32,
+  +fa: U32, +sb: Bool, +eb: U32, +fb: U32, bz: Bool) -> F32:
+  match bz:
+    case True{}:
+      a
+    case False{}:
+      F32.add.swap(sa, ea, fa, sb, eb, fb, U32.is_lt(aa, ba))
+
+def F32.add.zero_ab(+b: F32, +sa: Bool, +sb: Bool, bz: Bool) -> F32:
+  match bz:
+    case True{}:
+      F32.pack(Bool.and(sa, sb), 0, 0)
+    case False{}:
+      b
+
+def F32.add.zero_a(+a: F32, +b: F32, +aa: U32, +ba: U32, +sa: Bool, +ea: U32,
+  +fa: U32, +sb: Bool, +eb: U32, +fb: U32, az: Bool) -> F32:
+  match az:
+    case True{}:
+      F32.add.zero_ab(b, sa, sb, U32.is_zero(ba))
+    case False{}:
+      F32.add.zero_b(a, b, aa, ba, sa, ea, fa, sb, eb, fb, U32.is_zero(ba))
+
+def F32.add.inf_same(+a: F32, diff: Bool) -> F32:
+  match diff:
+    case True{}:
+      F32.qnan()
+    case False{}:
+      a
+
+def F32.add.inf(+a: F32, +b: F32, +aa: U32, +ba: U32, +sa: Bool, +ea: U32,
+  +fa: U32, +sb: Bool, +eb: U32, +fb: U32, ai: Bool, bi: Bool) -> F32:
+  match ai bi:
+    case True{} True{}:
+      F32.add.inf_same(a, Bool.xor(sa, sb))
+    case True{} False{}:
+      a
+    case False{} True{}:
+      b
+    case False{} False{}:
+      F32.add.zero_a(a, b, aa, ba, sa, ea, fa, sb, eb, fb, U32.is_zero(aa))
+
+def F32.add.unp(+a: F32, +b: F32, +aa: U32, +ba: U32,
+  ua: Bool & U32 & U32, ub: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  (sb, eb, fb) = ub
+  +e1 = ea
+  +e2 = eb
+  F32.add.inf(a, b, aa, ba, sa, e1, fa, sb, e2, fb,
+    U32.is_eq(e1, 255), U32.is_eq(e2, 255))
+
+def F32.add.nan(+a: F32, +b: F32, +aa: U32, +ba: U32, nan: Bool) -> F32:
+  match nan:
+    case True{}:
+      F32.qnan()
+    case False{}:
+      F32.add.unp(a, b, aa, ba, F32.unpack(a), F32.unpack(b))
+
+def F32.add(a: F32, b: F32) -> F32:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      nan = Bool.or(U32.is_gt(aa, 2139095040), U32.is_gt(ba, 2139095040))
+      F32.add.nan(F32{aw}, F32{bw}, aa, ba, nan)
+
+def F32.sub(a: F32, b: F32) -> F32:
+  F32.add(a, F32.neg(b))
+
+def F32.mul.fin_shift(+s: Bool, +e: U32, +p48: Word(48n), hi: Bool) -> F32:
+  match hi:
+    case True{}:
+      F32.round_pack(s, U32.inc(e), F32.w_shr_sticky_u32(22n, 48n, p48, False{}))
+    case False{}:
+      F32.round_pack(s, e, F32.w_shr_sticky_u32(21n, 48n, p48, False{}))
+
+def F32.mul.fin_w(+s: Bool, eao: U32, ebo: U32, ma: U32, mb: U32) -> F32:
+  match ma mb:
+    case U32{maw} U32{mbw}:
+      ma24 = F32.w_take_pad(24n, 32n, maw)
+      mb48 = F32.w_take_pad(48n, 32n, mbw)
+      +p48 = Word.mul.go(48n, 24n, ma24, mb48, Word.zero(48n))
+      e = U32.sub(U32.add(eao, ebo), 127)
+      F32.mul.fin_shift(s, e, p48, F32.w_bit(48n, p48, 47n))
+
+def F32.mul.fin_go(+s: Bool, na: U32 & U32, nb: U32 & U32) -> F32:
+  (eao, ma) = na
+  (ebo, mb) = nb
+  F32.mul.fin_w(s, eao, ebo, ma, mb)
+
+def F32.mul.fin(+s: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32) -> F32:
+  F32.mul.fin_go(s, F32.norm_sig(ea, fa), F32.norm_sig(eb, fb))
+
+def F32.mul.spec(+s: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32,
+  ai: Bool, bi: Bool, az: Bool, bz: Bool) -> F32:
+  match ai bi az bz:
+    case True{} _ _ True{}:
+      F32.qnan()
+    case _ True{} True{} _:
+      F32.qnan()
+    case True{} _ _ False{}:
+      F32.pack(s, 255, 0)
+    case False{} True{} False{} _:
+      F32.pack(s, 255, 0)
+    case False{} False{} True{} _:
+      F32.pack(s, 0, 0)
+    case False{} False{} False{} True{}:
+      F32.pack(s, 0, 0)
+    case False{} False{} False{} False{}:
+      F32.mul.fin(s, ea, fa, eb, fb)
+
+def F32.mul.unp(+aa: U32, +ba: U32,
+  ua: Bool & U32 & U32, ub: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  (sb, eb, fb) = ub
+  +e1 = ea
+  +e2 = eb
+  F32.mul.spec(Bool.xor(sa, sb), e1, fa, e2, fb,
+    U32.is_eq(e1, 255), U32.is_eq(e2, 255),
+    U32.is_zero(aa), U32.is_zero(ba))
+
+def F32.mul.nan(+a: F32, +b: F32, +aa: U32, +ba: U32, nan: Bool) -> F32:
+  match nan:
+    case True{}:
+      F32.qnan()
+    case False{}:
+      F32.mul.unp(aa, ba, F32.unpack(a), F32.unpack(b))
+
+def F32.mul(a: F32, b: F32) -> F32:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      nan = Bool.or(U32.is_gt(aa, 2139095040), U32.is_gt(ba, 2139095040))
+      F32.mul.nan(F32{aw}, F32{bw}, aa, ba, nan)
+
+def F32.div.step(q: U32, +r: U32, +mb: U32, ge: Bool) -> U32 & U32:
+  match q ge:
+    case U32{qw} True{}:
+      (U32{WCon{True{}, F32.w_take_pad(31n, 32n, qw)}},
+        U32.shl(U32.sub(r, mb)))
+    case U32{qw} False{}:
+      (U32{WCon{False{}, F32.w_take_pad(31n, 32n, qw)}},
+        U32.shl(r))
+
+def F32.div.loop(k: Nat, qr: U32 & U32, +mb: U32) -> U32 & U32:
+  match k:
+    case 0n:
+      qr
+    case 1n+kp:
+      (q, r) = qr
+      +r1 = r
+      F32.div.loop(kp, F32.div.step(q, r1, mb, U32.is_ge(r1, mb)), mb)
+
+def F32.div.pack(+s: Bool, +e: U32, qr: U32 & U32) -> F32:
+  (q, r) = qr
+  F32.round_pack(s, e, U32.or(U32.shl(q), Bool.to_u32(U32.is_ne(r, 0))))
+
+def F32.div.fin_align(+s: Bool, +e: U32, +ma: U32, +mb: U32, lt: Bool) -> F32:
+  match lt:
+    case True{}:
+      F32.div.pack(s, U32.sub(e, 1), F32.div.loop(25n, (0, U32.shl(ma)), mb))
+    case False{}:
+      F32.div.pack(s, e, F32.div.loop(25n, (0, ma), mb))
+
+def F32.div.fin_go(+s: Bool, na: U32 & U32, nb: U32 & U32) -> F32:
+  (eao, ma) = na
+  (ebo, mb) = nb
+  +m1 = ma
+  +m2 = mb
+  e = U32.sub(U32.add(eao, 383), ebo)
+  F32.div.fin_align(s, e, m1, m2, U32.is_lt(m1, m2))
+
+def F32.div.fin(+s: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32) -> F32:
+  F32.div.fin_go(s, F32.norm_sig(ea, fa), F32.norm_sig(eb, fb))
+
+def F32.div.spec(+s: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32,
+  ai: Bool, bi: Bool, az: Bool, bz: Bool) -> F32:
+  match ai bi az bz:
+    case True{} True{} _ _:
+      F32.qnan()
+    case _ _ True{} True{}:
+      F32.qnan()
+    case True{} False{} _ _:
+      F32.pack(s, 255, 0)
+    case False{} _ False{} True{}:
+      F32.pack(s, 255, 0)
+    case False{} True{} _ False{}:
+      F32.pack(s, 0, 0)
+    case False{} False{} True{} False{}:
+      F32.pack(s, 0, 0)
+    case False{} False{} False{} False{}:
+      F32.div.fin(s, ea, fa, eb, fb)
+
+def F32.div.unp(+aa: U32, +ba: U32,
+  ua: Bool & U32 & U32, ub: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  (sb, eb, fb) = ub
+  +e1 = ea
+  +e2 = eb
+  F32.div.spec(Bool.xor(sa, sb), e1, fa, e2, fb,
+    U32.is_eq(e1, 255), U32.is_eq(e2, 255),
+    U32.is_zero(aa), U32.is_zero(ba))
+
+def F32.div.nan(+a: F32, +b: F32, +aa: U32, +ba: U32, nan: Bool) -> F32:
+  match nan:
+    case True{}:
+      F32.qnan()
+    case False{}:
+      F32.div.unp(aa, ba, F32.unpack(a), F32.unpack(b))
+
+def F32.div(a: F32, b: F32) -> F32:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      nan = Bool.or(U32.is_gt(aa, 2139095040), U32.is_gt(ba, 2139095040))
+      F32.div.nan(F32{aw}, F32{bw}, aa, ba, nan)
+
+def F32.mod.step(+r2: U32, +mb: U32, ge: Bool) -> U32:
+  match ge:
+    case True{}:
+      U32.sub(r2, mb)
+    case False{}:
+      r2
+
+def F32.mod.loop(k: Nat, r: U32, +mb: U32) -> U32:
+  match k:
+    case 0n:
+      r
+    case 1n+kp:
+      +r2 = U32.shl(r)
+      F32.mod.loop(kp, F32.mod.step(r2, mb, U32.is_ge(r2, mb)), mb)
+
+def F32.mod.fin_zero(+sa: Bool, +ebo: U32, +r: U32, z: Bool) -> F32:
+  match z:
+    case True{}:
+      F32.pack(sa, 0, 0)
+    case False{}:
+      F32.norm_pack(sa, U32.add(ebo, 130), r)
+
+def F32.mod.fin_go(+sa: Bool, na: U32 & U32, nb: U32 & U32) -> F32:
+  (eao, ma) = na
+  (ebo, mb) = nb
+  +eb1 = ebo
+  +m1 = ma
+  +m2 = mb
+  r0 = Bool.pick(U32, U32.is_ge(m1, m2), U32.sub(m1, m2), m1)
+  +r = F32.mod.loop(U32.to_nat(U32.sub(eao, eb1)), r0, m2)
+  F32.mod.fin_zero(sa, eb1, r, U32.is_zero(r))
+
+def F32.mod.fin(+sa: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32) -> F32:
+  F32.mod.fin_go(sa, F32.norm_sig(ea, fa), F32.norm_sig(eb, fb))
+
+def F32.mod.cmp(+a: F32, +sa: Bool, +ea: U32, +fa: U32, +eb: U32, +fb: U32,
+  c: Cmp) -> F32:
+  match c:
+    case LT{}:
+      a
+    case EQ{}:
+      F32.pack(sa, 0, 0)
+    case GT{}:
+      F32.mod.fin(sa, ea, fa, eb, fb)
+
+def F32.mod.triv(+a: F32, +aa: U32, +ba: U32, +sa: Bool, +ea: U32, +fa: U32,
+  +eb: U32, +fb: U32, az: Bool, bi: Bool) -> F32:
+  match az bi:
+    case True{} _:
+      a
+    case False{} True{}:
+      a
+    case False{} False{}:
+      F32.mod.cmp(a, sa, ea, fa, eb, fb, U32.cmp(aa, ba))
+
+def F32.mod.unp(+a: F32, +aa: U32, +ba: U32,
+  ua: Bool & U32 & U32, ub: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  (sb, eb, fb) = ub
+  +sb1 = sb
+  +e2 = eb
+  F32.mod.triv(a, aa, ba, sa, ea, fa, e2, fb,
+    U32.is_zero(aa), U32.is_eq(e2, 255))
+
+def F32.mod.bad(+a: F32, +b: F32, +aa: U32, +ba: U32, bad: Bool) -> F32:
+  match bad:
+    case True{}:
+      F32.qnan()
+    case False{}:
+      F32.mod.unp(a, aa, ba, F32.unpack(a), F32.unpack(b))
+
+def F32.mod(a: F32, b: F32) -> F32:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      bad = Bool.or(U32.is_ge(aa, 2139095040),
+        Bool.or(U32.is_gt(ba, 2139095040), U32.is_zero(ba)))
+      F32.mod.bad(F32{aw}, F32{bw}, aa, ba, bad)
 
 law F32.pow:
   for a: F32
@@ -1929,17 +2542,81 @@ law F32.atan2:
   for b: F32
   F32
 
-law F32.neg:
-  for a: F32
-  F32
+def F32.sqrt.step(+qw: Word(32n), +r2: U32, +trial: U32, ge: Bool) -> U32 & U32:
+  match ge:
+    case True{}:
+      (U32{WCon{True{}, F32.w_take_pad(31n, 32n, qw)}}, U32.sub(r2, trial))
+    case False{}:
+      (U32{WCon{False{}, F32.w_take_pad(31n, 32n, qw)}}, r2)
 
-law F32.abs:
-  for a: F32
-  F32
+def F32.sqrt.pair(q: U32, r: U32, b1: Bool, b0: Bool) -> U32 & U32:
+  match q r:
+    case U32{+qw} U32{rw}:
+      +r2 = {U32{WCon{b0, WCon{b1, F32.w_take_pad(30n, 32n, rw)}}} : U32}
+      +trial = {U32{WCon{True{}, WCon{False{}, F32.w_take_pad(30n, 32n, qw)}}} : U32}
+      F32.sqrt.step(qw, r2, trial, U32.is_ge(r2, trial))
 
-law F32.sqrt:
-  for a: F32
-  F32
+def F32.sqrt.loop(k: Nat, +bits: List<&2, Bool>, qr: U32 & U32) -> U32 & U32:
+  match k:
+    case 0n:
+      qr
+    case 1n+kp:
+      match bits:
+        case b1 <> b0 <> rest:
+          (q, r) = qr
+          F32.sqrt.loop(kp, rest, F32.sqrt.pair(q, r, b1, b0))
+        case _:
+          (q, r) = qr
+          F32.sqrt.loop(kp, Nil{}, F32.sqrt.pair(q, r, False{}, False{}))
+
+def F32.sqrt.pack(exp: U32, qr: U32 & U32) -> F32:
+  (q, r) = qr
+  F32.round_pack(False{}, exp, U32.or(U32.shl(q), Bool.to_u32(U32.is_ne(r, 0))))
+
+def F32.sqrt.fin_hi(eo: U32, hi: U32) -> F32:
+  match hi:
+    case U32{hiw}:
+      lo26 = F32.w_take_pad(26n, 32n, hiw)
+      bits = F32.w_rev(26n, lo26, Nil{})
+      exp = U32.shr(U32.add(eo, 511))
+      F32.sqrt.pack(exp, F32.sqrt.loop(25n, bits, (0, 0)))
+
+def F32.sqrt.fin_go(na: U32 & U32) -> F32:
+  (eo, m) = na
+  +e1 = eo
+  +m1 = m
+  odd = U32.is_zero(U32.and(e1, 1))
+  hi = Bool.pick(U32, odd, F32.shl_u32(m1, 2n), U32.shl(m1))
+  F32.sqrt.fin_hi(e1, hi)
+
+def F32.sqrt.fin(+ea: U32, +fa: U32) -> F32:
+  F32.sqrt.fin_go(F32.norm_sig(ea, fa))
+
+def F32.sqrt.spec(nan: Bool, z: Bool, sa: Bool, inf: Bool,
+  +a: F32, +ea: U32, +fa: U32) -> F32:
+  match nan z sa inf:
+    case True{} _ _ _:
+      F32.qnan()
+    case False{} True{} _ _:
+      a
+    case False{} False{} True{} _:
+      F32.qnan()
+    case False{} False{} False{} True{}:
+      a
+    case False{} False{} False{} False{}:
+      F32.sqrt.fin(ea, fa)
+
+def F32.sqrt.unp(+a: F32, +aa: U32, ua: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  +e1 = ea
+  F32.sqrt.spec(U32.is_gt(aa, 2139095040), U32.is_zero(aa), sa,
+    U32.is_eq(e1, 255), a, e1, fa)
+
+def F32.sqrt(a: F32) -> F32:
+  match a:
+    case F32{+aw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      F32.sqrt.unp(F32{aw}, aa, F32.unpack(F32{aw}))
 
 law F32.exp:
   for a: F32
@@ -1993,55 +2670,160 @@ law F32.tanh:
   for a: F32
   F32
 
-law F32.floor:
-  for a: F32
-  F32
+def F32.rint.add(cw: Word(32n), +fb: Nat, bump: Bool) -> F32:
+  match bump:
+    case True{}:
+      F32{F32.w_add_bit(32n, cw, fb)}
+    case False{}:
+      F32{cw}
 
-law F32.ceil:
-  for a: F32
-  F32
+def F32.rint.clear(+away: Bool, +fb: Nat, r: Word(32n) & Bool) -> F32:
+  (cw, has_frac) = r
+  F32.rint.add(cw, fb, Bool.and(away, has_frac))
 
-law F32.trunc:
-  for a: F32
-  F32
+def F32.rint.small(+sa: Bool, away: Bool) -> F32:
+  match away:
+    case True{}:
+      F32.pack(sa, 127, 0)
+    case False{}:
+      F32.pack(sa, 0, 0)
 
-law F32.is_eq:
-  for a: F32
-  for b: F32
-  Bool
+def F32.rint.frac(+aw: Word(32n), +sa: Bool, +ea: U32, +away: Bool,
+  small: Bool) -> F32:
+  match small:
+    case True{}:
+      F32.rint.small(sa, away)
+    case False{}:
+      +fb = U32.to_nat(U32.sub(150, ea))
+      F32.rint.clear(away, fb, F32.w_clear_lo(fb, 32n, aw))
 
-law F32.is_ne:
-  for a: F32
-  for b: F32
-  Bool
+def F32.rint.spec(+aw: Word(32n), +sa: Bool, +ea: U32, +away: Bool,
+  nan: Bool, keep: Bool) -> F32:
+  match nan keep:
+    case True{} _:
+      F32.qnan()
+    case False{} True{}:
+      F32{aw}
+    case False{} False{}:
+      F32.rint.frac(aw, sa, ea, away, U32.is_lt(ea, 127))
 
-law F32.is_lt:
-  for a: F32
-  for b: F32
-  Bool
+def F32.rint.away(+sa: Bool, mode: Cmp) -> Bool:
+  match mode:
+    case LT{}:
+      sa
+    case EQ{}:
+      False{}
+    case GT{}:
+      Bool.not(sa)
 
-law F32.is_le:
-  for a: F32
-  for b: F32
-  Bool
+def F32.rint.unp(+aw: Word(32n), +aa: U32, mode: Cmp,
+  ua: Bool & U32 & U32) -> F32:
+  (sa, ea, fa) = ua
+  +s1 = sa
+  +e1 = ea
+  +f1 = {fa : U32}
+  nan = U32.is_gt(aa, 2139095040)
+  keep = Bool.or(U32.is_zero(aa), U32.is_ge(e1, 150))
+  F32.rint.spec(aw, s1, e1, F32.rint.away(s1, mode), nan, keep)
 
-law F32.is_gt:
-  for a: F32
-  for b: F32
-  Bool
+def F32.rint(a: F32, mode: Cmp) -> F32:
+  match a:
+    case F32{+aw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      F32.rint.unp(aw, aa, mode, F32.unpack(F32{aw}))
 
-law F32.is_ge:
-  for a: F32
-  for b: F32
-  Bool
+def F32.floor(a: F32) -> F32:
+  F32.rint(a, LT{})
+
+def F32.ceil(a: F32) -> F32:
+  F32.rint(a, GT{})
+
+def F32.trunc(a: F32) -> F32:
+  F32.rint(a, EQ{})
+
+def F32.is_eq.if(+au: U32, +bu: U32, +aa: U32, +ba: U32, nan: Bool) -> Bool:
+  match nan:
+    case True{}:
+      False{}
+    case False{}:
+      Bool.or(U32.is_eq(au, bu), U32.is_zero(U32.or(aa, ba)))
+
+def F32.is_eq(a: F32, b: F32) -> Bool:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      nan = Bool.or(U32.is_gt(aa, 2139095040), U32.is_gt(ba, 2139095040))
+      F32.is_eq.if(U32{aw}, U32{bw}, aa, ba, nan)
+
+def F32.is_ne(a: F32, b: F32) -> Bool:
+  Bool.not(F32.is_eq(a, b))
+
+def F32.is_lt.signs(+aa: U32, +ba: U32, sa: Bool, sb: Bool) -> Bool:
+  match sa sb:
+    case True{} False{}:
+      True{}
+    case False{} True{}:
+      False{}
+    case False{} False{}:
+      U32.is_lt(aa, ba)
+    case True{} True{}:
+      U32.is_gt(aa, ba)
+
+def F32.is_lt.if(+au: U32, +bu: U32, +aa: U32, +ba: U32, skip: Bool) -> Bool:
+  match skip:
+    case True{}:
+      False{}
+    case False{}:
+      F32.is_lt.signs(aa, ba, U32.is_ge(au, 2147483648), U32.is_ge(bu, 2147483648))
+
+def F32.is_lt(a: F32, b: F32) -> Bool:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      skip = Bool.or(U32.is_gt(aa, 2139095040),
+        Bool.or(U32.is_gt(ba, 2139095040), U32.is_zero(U32.or(aa, ba))))
+      F32.is_lt.if(U32{aw}, U32{bw}, aa, ba, skip)
+
+def F32.is_le.signs(+aa: U32, +ba: U32, sa: Bool, sb: Bool) -> Bool:
+  match sa sb:
+    case True{} False{}:
+      True{}
+    case False{} True{}:
+      False{}
+    case False{} False{}:
+      U32.is_le(aa, ba)
+    case True{} True{}:
+      U32.is_ge(aa, ba)
+
+def F32.is_le.if(+au: U32, +bu: U32, +aa: U32, +ba: U32, nan: Bool, bz: Bool) -> Bool:
+  match nan bz:
+    case True{} _:
+      False{}
+    case False{} True{}:
+      True{}
+    case False{} False{}:
+      F32.is_le.signs(aa, ba, U32.is_ge(au, 2147483648), U32.is_ge(bu, 2147483648))
+
+def F32.is_le(a: F32, b: F32) -> Bool:
+  match a b:
+    case F32{+aw} F32{+bw}:
+      +aa = U32.and(U32{aw}, 2147483647)
+      +ba = U32.and(U32{bw}, 2147483647)
+      nan = Bool.or(U32.is_gt(aa, 2139095040), U32.is_gt(ba, 2139095040))
+      bz = U32.is_zero(U32.or(aa, ba))
+      F32.is_le.if(U32{aw}, U32{bw}, aa, ba, nan, bz)
+
+def F32.is_gt(a: F32, b: F32) -> Bool:
+  F32.is_lt(b, a)
+
+def F32.is_ge(a: F32, b: F32) -> Bool:
+  F32.is_le(b, a)
 
 law F32.show:
   for a: F32
   String
-
-law F32.bits:
-  for a: F32
-  U32
 
 law F32.read:
   for s: String
@@ -2122,10 +2904,36 @@ def F32.round(a: F32) -> F32:
 def F32.pi() -> F32:
   3.14159265
 
-# The full Nat conversion is intrinsic on every backend, like U32.to_f32.
-law F32.from_nat:
-  for n: Nat
-  F32
+def F32.from_nat.to_w64(n: Nat, acc: Word(64n)) -> Word(64n):
+  match n:
+    case 0n:
+      acc
+    case 1n+p:
+      F32.from_nat.to_w64(p, Word.inc(64n, acc))
+
+def F32.from_nat.pack(+w: Word(64n), +bl: Nat, c: Cmp) -> F32:
+  match c:
+    case EQ{}:
+      F32.round_pack(False{}, 408, U32{F32.w_take_pad(32n, 64n, w)})
+    case LT{}:
+      d = Nat.sub(26n, bl)
+      F32.round_pack(False{}, U32.add(382, U32.from_nat(bl)),
+        U32{F32.w_shl_k(32n, 64n, w, d)})
+    case GT{}:
+      d = Nat.sub(bl, 26n)
+      F32.round_pack(False{}, U32.add(382, U32.from_nat(bl)),
+        F32.w_shr_sticky_u32(d, 64n, w, False{}))
+
+def F32.from_nat.w64(+w: Word(64n), +bl: Nat) -> F32:
+  match bl:
+    case 0n:
+      F32.pack(False{}, 0, 0)
+    case 1n+p:
+      F32.from_nat.pack(w, 1n+p, Nat.cmp(1n+p, 26n))
+
+def F32.from_nat(n: Nat) -> F32:
+  +w = F32.from_nat.to_w64(n, Word.zero(64n))
+  F32.from_nat.w64(w, F32.w_bitlen(64n, w, 1n, 0n))
 
 # Preserve the direct cast below 2^32; wider Nats need both word halves.
 # Past 2^48-1 no Nat fits, so the direct cast gives 0.
