@@ -1,6 +1,4 @@
-// NOTE: Bend's runtime was designed by humans, but this file was mostly written
-// by AI's, as it includes a ton of optimizations. It works and tests pass, yet,
-// bugs ARE expected. It will take some time for the compiler to be stable.
+// NOTE: Bend's runtime was designed by humans; this file is heavily optimized.
 
 // Comp
 // ====
@@ -90,10 +88,7 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // Constants
 // =========
 
-// CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
-// them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
-// is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// Runtime segments (~ prevents collisions), unfold/spin caps, wide-node cutoff.
 
 const CLO_APPLY = "Clo~apply";
 
@@ -196,7 +191,7 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
     C:  "f32_to_u32($0)",
     JS: "($0 >= 1 && $0 < 4294967296 ? Math.floor($0) : 0)",
   },
-  "F32.bits": { C: "$0", JS: "f32_bits($0)" },
+  "F32.bits": { C: "f32_canon($0)", JS: "f32_bits($0)" },
   ...tpl_ops("F32.", "show read", "f32_$o(e, $0)", "f32_$o($0)"),
   ...tpl_ops("Nat.", "add:$1 double:$0", "nat_chk(e, $0 + $o)",
     "nat_chk($0 + $o)"),
@@ -276,9 +271,7 @@ const OWNED = ["IO", ...RUNTIME_ADTS, "Nat", ...Object.keys(OPTIMIZED)];
 // Native
 // ------
 
-// On Metal, sin, cos and tan are fast:: (same pixels), the rest precise::;
-// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; U32_QUO halves
-// the dividend, as Metal folds one near 2^32 through an f32.
+// Metal math precision shims and U32_QUO helper.
 
 const SHIMS = "sqrt exp log log2 log10 sin cos tan pow fmod".split(" ")
   .map((n) => "#define " + n.padEnd(5) + ("sin cos tan".includes(n)
@@ -2562,7 +2555,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   const word = WORDS[adt.k] === W32;
   const at = lay_at(adt, args[0]);
   const lay = word ? lay_node(adt.k) : lay_lazy(args[0], at) ? BOX : at;
-  const u = val_hold(sc, val_to(sc, args[0], word ? W32 : lay), "s");
+  const v0 = val_to(sc, args[0], word ? W32 : lay);
+  const u = val_hold(sc, adt.k === "F32" ? val_new([`f32_canon(${v0.ws[0]})`], W32) : v0, "s");
   if (rows !== null) {
     bind_uses(sc, self, u, rows.map(([a]) => a), adt);
   }
@@ -3658,6 +3652,10 @@ INLINE f32 f32_unbox(u64 x) {
 INLINE u64 f32_rewrap(f32 x) {
   union { f32 f; u32 u; } p = { x };
   return p.u;
+}
+
+INLINE u64 f32_canon(u64 x) {
+  return (x & 0x7f800000u) == 0x7f800000u && (x & 0x7fffffu) ? 0x7fc00000u : (u32)x;
 }
 
 INLINE u64 f32_to_u32(u64 a) {
@@ -6008,7 +6006,7 @@ function f32_show(x) {
 }
 
 function f32_bits(x) {
-  return new Uint32Array(new Float32Array([x]).buffer)[0];
+  return x !== x ? 0x7fc00000 : new Uint32Array(new Float32Array([x]).buffer)[0];
 }
 
 function f32_from_bits(u) {
