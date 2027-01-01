@@ -640,10 +640,30 @@ def ot_after_num(nr: NumRes) -> OneTok:
     case NumOk{k, rest, col}:
       OTOk{k, rest, col}
 
+def ident_dots_ok_go(xs: List<&2, U32>, after_dot: Bool, ok: Bool) -> Bool:
+  match xs after_dot ok:
+    case _ _ False{}:
+      False{}
+    case Nil{} True{} True{}:
+      False{}
+    case Nil{} False{} True{}:
+      True{}
+    case Con{b, rest} True{} True{}:
+      ident_dots_ok_go(rest, False{}, is_head(b))
+    case Con{b, rest} False{} True{}:
+      ident_dots_ok_go(rest, U32.is_eq(b, 46), True{})
+
+def ot_after_ident_ok(ok: Bool, bs: List<&2, U32>, rest: List<&2, U32>, col: U32) -> OneTok:
+  match ok:
+    case True{}:
+      OTOk{classify_kw(bs), rest, col}
+    case False{}:
+      OTErr{"lex error: invalid dotted name (each segment must start with a letter or _)"}
+
 def ot_after_ident(o: ScanOut) -> OneTok:
   match o:
-    case ScanOut{bs, rest, col}:
-      OTOk{classify_kw(bs), rest, col}
+    case ScanOut{+bs, rest, col}:
+      ot_after_ident_ok(ident_dots_ok_go(bs, False{}, True{}), bs, rest, col)
 
 def pick_ot(c: Bool, a: OneTok, b: OneTok) -> OneTok:
   match c:

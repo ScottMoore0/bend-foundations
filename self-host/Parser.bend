@@ -1066,6 +1066,8 @@ def step_term_go(ts: List<&2, L.Tok>, ks2: List<&2, PK>) -> PMach:
           match rest:
             case Con{L.Tok{L.TKPlus{}, _, _, _, True{}}, r2}:
               PMRun{r2, PSTerm{0}, Con{PKNatSucc{raw}, ks2}}
+            case Con{L.Tok{L.TKPlusPlus{}, l, c, _, True{}}, r2}:
+              PMRun{Con{L.Tok{L.TKPlus{}, l, U32.add(c, 1), False{}, True{}}, r2}, PSTerm{0}, Con{PKNatSucc{raw}, ks2}}
             case other:
               PMRun{other, PSRet{PVTerm{A.TNum{A.NKNat{}, raw}}}, ks2}
         case L.TKChr{v}:
