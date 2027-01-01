@@ -14,4 +14,8 @@ import BendCore.Proof.SubjectReduction
 import BendCore.Proof.Progress
 import BendCore.Proof.Termination
 import BendCore.Termination.Interface
+import BendCore.Termination.SCT
+import BendCore.Proof.Ramsey
+import BendCore.Proof.SCTGraph
+import BendCore.Proof.SCT
 import BendCore.Proof.Assembly

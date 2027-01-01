@@ -8,3 +8,7 @@ name = "BendCore"
 [[lean_exe]]
 name = "bendtt-core"
 root = "BendCore.Main"
+
+[[lean_exe]]
+name = "bendtt-sct"
+root = "BendCore.MainSCT"

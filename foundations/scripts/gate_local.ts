@@ -126,10 +126,74 @@ ack : ∀+m : Nat -> ∀n : Nat -> Nat =
   },
 ];
 
-function runTier0(): number {
+const TIER0_SCT: Array<{ name: string; expectOk: boolean; src: string }> = [
+  ...TIER0,
+  {
+    name: "sct_mutual_even_odd_accepted",
+    expectOk: true,
+    src: `
+Nat.arms : ∀t : <Zero, Succ> -> *2 =
+  λ{.Zero: <()>; λ{.Succ: Σp : Nat -> <()>; λ{}}}
+Nat : *2 = Σt : <Zero, Succ> -> (Nat.arms t)
+even : ∀n : Nat -> <T, F> =
+  λ{(,): λ{.Zero: λ{(): .T; λ{}};
+    λ{.Succ: λ{(,): λp => λ{(): (odd p); λ{}}}; λ{}}}}
+odd : ∀n : Nat -> <T, F> =
+  λ{(,): λ{.Zero: λ{(): .F; λ{}};
+    λ{.Succ: λ{(,): λp => λ{(): (even p); λ{}}}; λ{}}}}
+`,
+  },
+  {
+    name: "sct_right_arg_descent_770_accepted",
+    expectOk: true,
+    src: `
+Nat.arms : ∀t : <Zero, Succ> -> *2 =
+  λ{.Zero: <()>; λ{.Succ: Σp : Nat -> <()>; λ{}}}
+Nat : *2 = Σt : <Zero, Succ> -> (Nat.arms t)
+add_right : ∀+a : Nat -> ∀b : Nat -> Nat =
+  λ+a => λ{(,): λ{.Zero: λ{(): a; λ{}};
+    λ{.Succ: λ{(,): λq => λ{(): (add_right +(.Succ, (a, ())) q); λ{}}}; λ{}}}}
+`,
+  },
+  {
+    name: "sct_arg_swap_descent_accepted",
+    expectOk: true,
+    src: `
+Nat.arms : ∀t : <Zero, Succ> -> *2 =
+  λ{.Zero: <()>; λ{.Succ: Σp : Nat -> <()>; λ{}}}
+Nat : *2 = Σt : <Zero, Succ> -> (Nat.arms t)
+swap_dec : ∀x : Nat -> ∀y : Nat -> <()> =
+  λ{(,): λ{.Zero: λ{(): λy => (); λ{}};
+    λ{.Succ: λ{(,): λp => λ{(): λy => (swap_dec y p); λ{}}}; λ{}}}}
+`,
+  },
+  {
+    name: "sct_mutual_loop_rejected",
+    expectOk: false,
+    src: `
+Nat.arms : ∀t : <Zero, Succ> -> *2 =
+  λ{.Zero: <()>; λ{.Succ: Σp : Nat -> <()>; λ{}}}
+Nat : *2 = Σt : <Zero, Succ> -> (Nat.arms t)
+bad_a : ∀n : Nat -> <> = λn => (bad_b n)
+bad_b : ∀n : Nat -> <> = λn => (bad_a n)
+`,
+  },
+  {
+    name: "sct_infinite_swap_rejected",
+    expectOk: false,
+    src: `
+Nat.arms : ∀t : <Zero, Succ> -> *2 =
+  λ{.Zero: <()>; λ{.Succ: Σp : Nat -> <()>; λ{}}}
+Nat : *2 = Σt : <Zero, Succ> -> (Nat.arms t)
+bad_swap : ∀x : Nat -> ∀y : Nat -> <> = λx => λy => (bad_swap y x)
+`,
+  },
+];
+
+function runTier0(cases = TIER0): number {
   const t0 = performance.now();
   let fails = 0;
-  for (const tc of TIER0) {
+  for (const tc of cases) {
     const f = path.join(TMP_BASE, `${tc.name}.bendtt`);
     fs.writeFileSync(f, tc.src);
     const r = child.spawnSync(bin, [f], { encoding: "utf8", timeout: 10000 });
@@ -141,7 +205,7 @@ function runTier0(): number {
       console.log(`PASS ${tc.name} (${tc.expectOk ? "accepted" : "rejected"})`);
     }
   }
-  console.log(`Tier 0: ${TIER0.length - fails}/${TIER0.length} passed in ${(performance.now() - t0).toFixed(0)} ms`);
+  console.log(`Tier ${tier}: ${cases.length - fails}/${cases.length} passed in ${(performance.now() - t0).toFixed(0)} ms`);
   return fails === 0 ? 0 : 1;
 }
 
@@ -157,7 +221,7 @@ async function runTier1(): Promise<number> {
   const results: Array<{ f: string; code: number; out: string; timeout: boolean }> = [];
   await Promise.all(
     chunks.filter((c) => c.length > 0).map(async (chunk) => {
-      const p = Bun.spawn(["bun", "gates/safe_node.ts"], {
+      const p = Bun.spawn([process.execPath, "gates/safe_node.ts"], {
         cwd: ROOT,
         env: { ...process.env, BENDTT: bin, PAR: "1" },
         stdin: new TextEncoder().encode(chunk.join("\n") + "\n"),
@@ -195,5 +259,5 @@ async function runTier1(): Promise<number> {
   return falseRej === 0 && tout === 0 && err === 0 ? 0 : 1;
 }
 
-const code = tier === "0" ? runTier0() : await runTier1();
+const code = tier === "0" ? runTier0(TIER0) : tier === "0-sct" ? runTier0(TIER0_SCT) : await runTier1();
 process.exit(code);
