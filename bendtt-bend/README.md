@@ -12,6 +12,8 @@ A standalone, **100% pure Bend 2**, **100% self-verified** drop-in replacement f
 | [SCT.bend](./SCT.bend) | O(N) affine case-tree check, CEK `Pat.cmp` (mirroring `LexGuard.lean`), exact 2-pass O(E) `U32Set` cyclic-core filter, exact per-SCC decomposition (`check_edges_scc`), and certified transitive-closure SCT validator (supports mutual recursion, non-left-to-right descent `#770`, and arg permutations) |
 | [Checker.bend](./Checker.bend) | Unified tail-recursive bidirectional type checker (`infer` / `check`) + `Book.checkWith(SCT)` validator with deterministic balanced multi-core parallel def checking (`check_defs_par` for books `>= 128` defs, depth-capped at `2`/`3` = 4/8 tasks, striped load balancing, per-lane `book_local` top-trie clone to eliminate shared `+bk` atomic refcount contention, and min-index deterministic error merge) |
 | [Main.bend](./Main.bend) | Drop-in `BENDTT` CLI (`bendtt-bend <file.bendtt|file.bendttb>`) auto-detecting text vs. `"BTTB"` binary, printing `ALL PROOFS CHECK` (exit 0) or `SOME PROOFS FAIL\nIn <def>:\n...` (exit 1) |
+| [LAWS.bend](./LAWS.bend) | Pure specification of **25 intrinsic kernel invariants** (0 proof bodies) over production `Syntax`, `Eval`, `SCT`, and `Checker` definitions |
+| [PROOF.bend](./PROOF.bend) | Constructive proofs of all 25 laws in `LAWS.bend` (0 `@unsafe`, 0 `?TODO`, 0 axioms), triple-verified by `bend2`, `bendtt-bend` itself, and Lean 4 `bendtt-sct` |
 | [encode.ts](./encode.ts) | Optional iterative `.bendtt -> .bendttb` v2 binary wire encoder |
 | [oracle.ts](./oracle.ts) | 3-way differential oracle & speed benchmark (`bend.ts`/`safe.ts` <-> Lean 4 `bendtt-sct` <-> native `bendtt-bend`, supporting `--raw` direct `.bendtt` mode) |
 
@@ -64,3 +66,23 @@ Every single module of `bendtt-bend` (all 6 modules, 0 `@unsafe`, 0 out-of-scope
   - `tests/check/conversion_shared_cells_three_way.bend` (`#993` shared-cell DAG): **7.53 s** vs. **9.48 s** (**1.26× faster**).
   - 8-copy heavy conversion scaling (`conv_8x`, 272 defs): **10.85 s** (8-task parallel) vs. **64.46 s** (`--threads 1`, **5.94× multi-core speedup**).
   - Drop-in `BENDTT=/dev/shm/bendtt-bend bun gates/safe_node.ts`: **PASS** (`exit 0`).
+
+## Intrinsic Kernel Laws & Constructive Proofs (`LAWS.bend` + `PROOF.bend`)
+
+Following Bend 2's `LAWS.bend` / `PROOF.bend` separation, [LAWS.bend](./LAWS.bend) states **25 intrinsic kernel invariants** directly over production `bendtt-bend` definitions (0 proof bodies; standalone `--check-only` reports `25 TODOs`), and [PROOF.bend](./PROOF.bend) proves all 25 constructively with **0 `@unsafe`**, **0 `?TODO`**, and **0 axioms**:
+
+- **Quantity, subtyping & conversion (`Syntax.bend`, `Eval.bend` — 8 laws):** `q_eq_refl_sym`, `q_eq_sound`, `q_fld_assoc`, `q_lin_idem_live`, `qmin_unit_zero`, `qge_leaf_bounds`, `fits_enu_refl`, `fits_enu_trans`.
+- **Term, substitution, equality & trie invariants (`Syntax.bend`, `SCT.bend` — 7 laws):** `term_shift_zero` (both O(1) `term_shift` fast path and full 19-constructor `term_shift_go` identity), `u32_list_eq_refl_sym`, `eq_step_atom_refl`, `book_get_empty`, `book_get_singleton`, `us_has_empty`, `us_has_after_add` (for arbitrary `U32Set`).
+- **SCT call-matrix & lexicographic algebra (`SCT.bend` — 7 laws):** `rel_comp_laws`, `rel_join_laws`, `ord_then_laws`, `edge_eq_refl_sym`, `edge_comp_endpoints`, `edge_is_idem_self_loop`, `all_idem_safe_sound`.
+- **Deterministic parallel merge (`Checker.bend` — 3 laws):** `par_merge_units`, `par_merge_assoc`, `par_merge_min_err` (order-independent min-index first-error preservation across parallel lanes).
+
+```bash
+# 1. Bend 2 frontend typecheck (0.37 s)
+bun bend2/main.ts bendtt-bend/PROOF.bend --check-only
+
+# 2. Self-verified by bendtt-bend itself (1.19 s end-to-end; 0.41 s standalone kernel on 724 defs / 1.6 MB .bendtt)
+BENDTT=/dev/shm/bendtt-bend bun bend2/main.ts bendtt-bend/PROOF.bend --verdict
+
+# 3. Independently certified by Lean 4 bendtt-sct (91.09 s end-to-end)
+BENDTT=<path-to-bendtt-sct> bun bend2/main.ts bendtt-bend/PROOF.bend --verdict
+```
