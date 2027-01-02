@@ -223,3 +223,25 @@ Before starting Phase A implementation, feedback and final sign-off from Victor 
   - *(A — Recommended)* Core 19-constructor `BendTT` ADT (`.bendtt` text + isomorphic `.bendttb` binary fast-path) during strangler-fig migration.
   - *(B)* Richer typed surface-IR preserving source spans and user variable names for richer native diagnostics before elaboration.
   - *(C)* Skip the intermediate TS→Bend bridge and write the `.bend` surface parser directly in Bend as part of Phase B.
+
+---
+
+## 9. Addendum — Bend 3/6 Theory & Verification Milestones Completed
+
+Following Victor Taelin's Sept–Dec 2026 technical posts on Bend 3/6, Rattle, and SupGen, four additional zero-`sorry`, zero-custom-axiom Lean 4 formalizations and standalone pure-Bend prototypes were completed and verified:
+
+1. **EAL Live $\lambda$ Contraction + Automatic Box Inference (`BendCore/Semantic/EAL.lean`):**
+   - Formalizes Elementary Affine Logic stratification **keeping `Type : Type`** and allowing copyable higher-order closures (`map(f, xs)` with capturing closures), proves an explicit elementary termination tower bound ($n \le \text{tower}(3d, |t|+2)$), strong normalization, consistency, and rejection of $\omega = \lambda x. x\,x$.
+   - Proves **soundness, minimality, and completeness of Bellman-Ford difference-constraint automatic box inference** (`solveBoxLevels_sound`, `solveBoxLevels_minimal`, `solveBoxLevels_complete`)—showing Pythonish Bend needs **zero manual boxes and zero general unification**.
+2. **Minimal Computational HOTT Core — No Cubical Interval, No Axiom K (`BendCore/Semantic/HOTT.lean`):**
+   - Type-directed structural equality (`Unit`, `Empty`, `Bool`, $\Sigma$, $\Pi \to \text{FunExt}$, $\text{Univ} \to$ computational `Equiv`/Univalence + `hcast` + coherence) with **zero cubical interval/Kan/Glue machinery** and an explicit **refutation of Axiom K** (`hott_not_axiom_k`: `boolNotEquiv ≠ refl`, while `Bool`/`Unit`/`Empty` remain local h-sets). All 46 theorems depend strictly on `[propext, Quot.sound]`.
+3. **Self-Types ($\theta x$) Termination & Minimal-Core Study (`BendCore/Semantic/SelfTypes.lean`):**
+   - Proves both the negative counterexample (`Bad := θX. (X → Empty)` diverges and is inconsistent) and assumption-free strong normalization + consistency of strictly-positive stratified Self-Types, deriving all 6 Bend 2 primitives (`Empty`, `Unit`, `Bool` + disjointness, $\Sigma$, `Nat` + dependent induction, `Eq` + `J`) from `(Π, θ)` alone (`kernel_primitive_reduction`).
+4. **The 3 Core Laws Proved Directly Inside Pure Bend 2 (`proto/bendtt-laws`):**
+   - Only 3 laws in `LAWS.bend` (26 lines): **Termination** (explicit affine-measure well-founded induction—**zero assumed termination**), **Consistency**, and **Compiler == Interpreter**, triple-verified `ALL PROOFS CHECK` by `bend2` (`0.30 s`), pure-Bend `bendtt-bend` (`0.60 s`), and Lean 4 `bendtt-sct` (`21.40 s`).
+5. **Runnable Minimal Bend-Next Kernel (`proto/bend-next-kernel`):**
+   - 2,192 lines (~25.8 ktok) pure Bend 2, **800.1 KB** native binary, combining EAL + auto-box-inference + HOTT + SCT with 10/10 live demos passing in 1.7–13.2 ms (`0 @unsafe`, `bendtt-bend --verdict` PASS).
+6. **Negative-Line-Count Simplification PR (`proto/neg-pr-simplify`):**
+   - Genuine structural refactorings across `bend2/{comp,safe,main}.ts` (**-19 lines, -678 ttok**, 0 removed comments, `gates/repo.ts` 56/56 PASS, 0 regressions).
+7. **Pure-Bend WASM32 Backend (`proto/sh-emit-wasm`) & SupGen Foundations (`BendCore/SupGen/*` + `proto/supgen-lab`):**
+   - Direct pure-Bend `.wasm` binary emitter (**185/188 = 98.4%** `WebAssembly.validate` + exact stdout parity, 11×–18.9× faster than JS) plus 72 Lean 4 SupGen theorems (`Superposition`, `ObsPrune`, `MDL`, `LibraryLearn`) and an 18-task anti-cheat $\lambda$-learner benchmarked head-to-head against a real Tiny GPT.

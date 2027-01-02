@@ -28,9 +28,16 @@ import BendCore.Semantic.Model
 import BendCore.Semantic.CopyClosure
 import BendCore.Semantic.NbE
 import BendCore.Semantic.Extensionality
+import BendCore.Semantic.EAL
+import BendCore.Semantic.HOTT
+import BendCore.Semantic.SelfTypes
 import BendCore.Runtime.Machine
 import BendCore.Runtime.Ownership
 import BendCore.Runtime.TaskCube
 import BendCore.Runtime.Cost
 import BendCore.Runtime.JsCps
 import BendCore.Runtime.NativeLib
+import BendCore.SupGen.Superposition
+import BendCore.SupGen.ObsPrune
+import BendCore.SupGen.MDL
+import BendCore.SupGen.LibraryLearn
