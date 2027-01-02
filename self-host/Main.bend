@@ -18,6 +18,7 @@ import ./Safe.bend as SF
 import ./EmitJS.bend as EJS
 import ./CompIR.bend as IR
 import ./EmitC.bend as EC
+import ./EmitWasm.bend as EW
 
 # ---- Pass 1 Mode (--ast / default) ----
 
@@ -353,6 +354,52 @@ def run_to_c(path: String, base_path: String, rt_path: String, out_path: Maybe<&
     res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
     toc_after_load(res, rt_path, out_path)
 
+# ---- Pass 4C Mode (--to-wasm) ----
+
+def wfb_handle_open(r: Result<&1, &1, U32 & String, File>, data: List<&2, U32>) -> IO(Unit):
+  match r:
+    case Fail{(_, msg)}:
+      do IO<Unit>:
+        _ : Unit <- IO.print_err(msg)
+        IO.exit(1)
+    case Done{f}:
+      do IO<Unit>:
+        pair : File & Result<&1, &1, U32 & String, Unit> <- File.write_bytes(f, data)
+        wf_handle_pair(pair)
+
+def wasm_out_target(out_path: Maybe<&2, String>) -> String:
+  match out_path:
+    case None{}: "/dev/stdout"
+    case Some{op}: op
+
+def emit_wasm_out(out_path: Maybe<&2, String>, data: List<&2, U32>) -> IO(Unit):
+  do IO<Unit>:
+    res : Result<&1, &1, U32 & String, File> <- File.open(wasm_out_target(out_path), "w")
+    wfb_handle_open(res, data)
+
+def report_wasm_res(cw: EW.CompileWasmRes, out_path: Maybe<&2, String>) -> IO(Unit):
+  match cw:
+    case EW.CWErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print_err(msg)
+        IO.exit(1)
+    case EW.CWOk{bs}:
+      emit_wasm_out(out_path, bs)
+
+def report_to_wasm(r: LD.LoadRes, out_path: Maybe<&2, String>) -> IO(Unit):
+  match r:
+    case LD.LoadErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print_err(msg)
+        IO.exit(1)
+    case LD.LoadOk{bk, _}:
+      report_wasm_res(EW.compile_book_wasm(bk), out_path)
+
+def run_to_wasm(path: String, base_path: String, out_path: Maybe<&2, String>) -> IO(Unit):
+  do IO<Unit>:
+    res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
+    report_to_wasm(res, out_path)
+
 # ---- Unified CLI Argument Dispatch ----
 
 type CliMode is Data:
@@ -363,7 +410,7 @@ type CliMode is Data:
 
 def usage_err() -> IO(Unit):
   do IO<Unit>:
-    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--to-js|--to-c] [--base <base.bend>] [--runtime-c <runtime.c>] [-o <out.c>] <file.bend>")
+    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--to-js|--to-c|--to-wasm] [--base <base.bend>] [--runtime-c <runtime.c>] [-o <out>] <file.bend>")
     IO.exit(2)
 
 def run_mode(m: CliMode, fp: String, bp: String) -> IO(Unit):
@@ -436,25 +483,53 @@ def ta_loop(fuel: Nat, st: TocArgSt) -> IO(Unit):
 def parse_toc_args(xs: List<String>, bp: String, rt: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>) -> IO(Unit):
   ta_loop(64n, TACont{xs, bp, rt, op, mfp})
 
-def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_js: Bool, is_toc: Bool, a1: String, rest: List<String>) -> IO(Unit):
-  match is_ast is_flat is_chk is_safe is_js is_toc:
-    case True{} _ _ _ _ _:
+def tw_step_flag(is_base: Bool, is_out: Bool, a: String, rest: List<String>, bp: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>) -> TocArgSt:
+  match is_base is_out rest:
+    case True{} _ Con{v, r2}:
+      TACont{r2, v, "", op, mfp}
+    case False{} True{} Con{v, r2}:
+      TACont{r2, bp, "", Some{v}, mfp}
+    case False{} False{} r:
+      TACont{r, bp, "", op, Some{a}}
+    case _ _ Nil{}:
+      TAErr{}
+
+def tw_loop(fuel: Nat, st: TocArgSt) -> IO(Unit):
+  match fuel st:
+    case _ TAErr{}:
+      usage_err()
+    case _ TADone{fp, bp, _, op}:
+      run_to_wasm(fp, bp, op)
+    case 0n _:
+      usage_err()
+    case 1n+f TACont{Nil{}, bp, _, op, Some{fp}}:
+      run_to_wasm(fp, bp, op)
+    case 1n+f TACont{Nil{}, _, _, _, None{}}:
+      usage_err()
+    case 1n+f TACont{Con{+a, rest}, bp, _, op, mfp}:
+      tw_loop(f, tw_step_flag(String.eq(a, "--base"), String.eq(a, "-o"), a, rest, bp, op, mfp))
+
+def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_js: Bool, is_toc: Bool, is_wasm: Bool, a1: String, rest: List<String>) -> IO(Unit):
+  match is_ast is_flat is_chk is_safe is_js is_toc is_wasm:
+    case True{} _ _ _ _ _ _:
       match rest:
         case Con{fp, _}:
           run_ast(fp)
         case Nil{}:
           usage_err()
-    case False{} True{} _ _ _ _:
+    case False{} True{} _ _ _ _ _:
       run_mode_args(MFlatten{}, rest)
-    case False{} False{} True{} _ _ _:
+    case False{} False{} True{} _ _ _ _:
       run_mode_args(MCheck{}, rest)
-    case False{} False{} False{} True{} _ _:
+    case False{} False{} False{} True{} _ _ _:
       run_mode_args(MSafe{}, rest)
-    case False{} False{} False{} False{} True{} _:
+    case False{} False{} False{} False{} True{} _ _:
       run_mode_args(MToJs{}, rest)
-    case False{} False{} False{} False{} False{} True{}:
+    case False{} False{} False{} False{} False{} True{} _:
       parse_toc_args(rest, "bend2/base.bend", "self-host/runtime.c", None{}, None{})
-    case False{} False{} False{} False{} False{} False{}:
+    case False{} False{} False{} False{} False{} False{} True{}:
+      tw_loop(64n, TACont{rest, "bend2/base.bend", "", None{}, None{}})
+    case False{} False{} False{} False{} False{} False{} False{}:
       run_ast(a1)
 
 def run_path(args: List<String>) -> IO(Unit):
@@ -466,7 +541,8 @@ def run_path(args: List<String>) -> IO(Unit):
       is_safe = String.eq(a1, "--emit-bendtt")
       is_js = String.eq(a1, "--to-js")
       is_toc = String.eq(a1, "--to-c")
-      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_js, is_toc, a1, rest)
+      is_wasm = String.eq(a1, "--to-wasm")
+      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_js, is_toc, is_wasm, a1, rest)
     case _:
       usage_err()
 
