@@ -127,6 +127,28 @@ type Spare is Data:
 type FrameAt is Data:
   FrameAt{is_neg: Bool, mag: U32}
 
+type SegKind is Data:
+  SKDef{}
+  SKClo{}
+  SKNative{}
+
+type OptInfo is Data:
+  OptInfo{
+    flats: C.NameMap<Unit>,
+    forkys: C.NameMap<Unit>,
+    has_any_fork: Bool,
+    any_open_hot: Bool,
+    hot_adts: C.NameMap<Unit>
+  }
+
+type WorkQ is Data:
+  WorkQ{
+    wl_seen: C.NameMap<Unit>,
+    wl_q: List<&2, List<&2, U32>>,
+    spin_seen: C.NameMap<Unit>,
+    spin_q: List<&2, List<&2, U32>>
+  }
+
 type Seg is Data:
   Seg{
     fid: String,
@@ -141,7 +163,8 @@ type Seg is Data:
     refs_rev: List<&2, String>,
     tab: U32,
     spin: Bool,
-    fork: Bool
+    fork: Bool,
+    kind: SegKind
   }
 
 type Scope is Data:
@@ -180,7 +203,9 @@ type CEmit is Data:
     lits: C.NameMap<U32>,
     seg_cnt: U32,
     frs: U32,
-    has_arr: Bool
+    has_arr: Bool,
+    opt: OptInfo,
+    wq: WorkQ
   }
 
 type CeIdOut is Data:
@@ -316,6 +341,7 @@ type EmK is Data:
   EKCtrArr{ck: List<&2, U32>, el: IR.Lay}
   EKCtrWord{wlay: IR.Lay}
   EKCtrAdt{ck: List<&2, U32>, pos: IR.Lay, lay: IR.Lay, is_box_pos: Bool}
+  EKSpinCall{dk: List<&2, U32>, lays: List<&2, IR.Lay>}
   EKTailCall{ck_k: List<&2, U32>, ck_bang: Bool, lays: List<&2, IR.Lay>}
   EKMatArm{rem_mbs: List<&2, MatBranch>, idx: U32, multi: Bool, rem_args: List<&2, Val>, saved_uses: C.IntTrie<Bind>, saved_uk: List<&2, U32>, saved_spares: List<&2, Spare>}
   EKForkParOne{rem_fis: List<&2, ForkItem>, orig_vs: List<&2, C.CTerm>, body: C.CTerm, idx: U32, acc_args: List<&2, List<&2, String>>, j_name: List<&2, U32>, j_fid: String, seq_sc: Scope, all_fis: List<&2, ForkItem>, lays: List<&2, IR.Lay>}
@@ -1226,6 +1252,28 @@ def anf_is_call_m(mk: Maybe<&2, List<&2, U32>>) -> Bool:
 def anf_is_call(sp: Spine) -> Bool:
   anf_is_call_m(sp_k(sp))
 
+def sp_is_flat_call_m(mk: Maybe<&2, List<&2, U32>>, bang: Bool, flats: C.NameMap<Unit>) -> Bool:
+  match mk bang:
+    case Some{dk} False{}:
+      C.nm_has(Unit, flats, dk)
+    case _ _:
+      False{}
+
+def sp_is_flat_call(+sp: Spine, flats: C.NameMap<Unit>) -> Bool:
+  sp_is_flat_call_m(sp_k(sp), sp_bang(sp), flats)
+
+def anf_should_cut_m(mk: Maybe<&2, List<&2, U32>>, bang: Bool, flats: C.NameMap<Unit>) -> Bool:
+  match mk bang:
+    case Some{_} True{}:
+      True{}
+    case Some{dk} False{}:
+      Bool.not(C.nm_has(Unit, flats, dk))
+    case None{} _:
+      False{}
+
+def anf_should_cut(+sp: Spine, flats: C.NameMap<Unit>) -> Bool:
+  anf_should_cut_m(sp_k(sp), sp_bang(sp), flats)
+
 def anf_ctr_ds(bk: C.CBook, mc: Maybe<&2, C.CCtrInfo>) -> List<&2, IR.Dom>:
   match mc:
     case Some{c}:
@@ -1344,7 +1392,7 @@ def anf2_go_const(is_c: Bool, u: C.CTerm, +top: Bool, +ty: Maybe<&2, C.CTerm>, +
         case other:
           AM2Run{ARet{other}, ks, binds_rev, frs}
 
-def anf2_step(+bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, st: AnfSt, ks: List<&2, AnfK2>, binds_rev: List<&2, AnfBind>, frs: U32) -> AnfMach2:
+def anf2_step(+bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, flats: C.NameMap<Unit>, st: AnfSt, ks: List<&2, AnfK2>, binds_rev: List<&2, AnfBind>, frs: U32) -> AnfMach2:
   match st:
     case AGo{+u, top, ty}:
       anf2_go_const(IR.term_const(u), u, top, ty, bk, intrs, fcache, ks, binds_rev, frs)
@@ -1390,14 +1438,14 @@ def anf2_step(+bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.Fun
               AM2Run{ACtr{ck, xr, dr, Con{t, acc}}, kr, binds_rev, frs}
             case AK2Cut{mT}:
               +t2 = t
-              anf2_cut_if(anf_is_call(term_spine(bk, intrs, fcache, t2)), t2, mT, kr, binds_rev, frs)
+              anf2_cut_if(anf_should_cut(term_spine(bk, intrs, fcache, t2), flats), t2, mT, kr, binds_rev, frs)
             case AK2AppF{x, on, f_ty}:
               match on:
                 case False{}:
                   AM2Run{ARet{C.CApp{t, x}}, kr, binds_rev, frs}
                 case True{}:
                   +t2 = t
-                  anf2_cut_if(anf_is_call(term_spine(bk, intrs, fcache, t2)), t2, f_ty, Con{AK2AppCut{x}, kr}, binds_rev, frs)
+                  anf2_cut_if(anf_should_cut(term_spine(bk, intrs, fcache, t2), flats), t2, f_ty, Con{AK2AppCut{x}, kr}, binds_rev, frs)
             case AK2AppCut{x}:
               AM2Run{AGo{x, False{}, None{}}, Con{AK2AppBuild{t}, kr}, binds_rev, frs}
             case AK2AppBuild{g}:
@@ -1420,14 +1468,14 @@ def ag_frs(o: AnfGoOut) -> U32:
     case AnfGoOut{_, _, f}:
       f
 
-def anf2_loop(fuel: Nat, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, mach: AnfMach2) -> AnfGoOut:
+def anf2_loop(fuel: Nat, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, +flats: C.NameMap<Unit>, mach: AnfMach2) -> AnfGoOut:
   match fuel mach:
     case _ AM2Done{t, bs, frs}:
       AnfGoOut{t, bs, frs}
     case 0n AM2Run{_, _, bs, frs}:
       AnfGoOut{C.CEfq{}, bs, frs}
     case 1n+f AM2Run{st, ks, bs, frs}:
-      anf2_loop(f, bk, intrs, fcache, anf2_step(bk, intrs, fcache, st, ks, bs, frs))
+      anf2_loop(f, bk, intrs, fcache, flats, anf2_step(bk, intrs, fcache, flats, st, ks, bs, frs))
 
 def hd_quan(qs: List<&2, A.Quan>) -> A.Quan:
   match qs:
@@ -1527,13 +1575,13 @@ def av_frs(o: AnfVsOut) -> U32:
     case AnfVsOut{_, _, f}:
       f
 
-def anf_vs_go(vs: List<&2, C.CTerm>, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, binds_rev: List<&2, AnfBind>, frs: U32, acc: List<&2, C.CTerm>) -> AnfVsOut:
+def anf_vs_go(vs: List<&2, C.CTerm>, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, +flats: C.NameMap<Unit>, binds_rev: List<&2, AnfBind>, frs: U32, acc: List<&2, C.CTerm>) -> AnfVsOut:
   match vs:
     case Nil{}:
       AnfVsOut{C.rev_cterms(acc, Nil{}), binds_rev, frs}
     case Con{v, vr}:
-      +_tmp = anf2_loop(500000n, bk, intrs, fcache, AM2Run{AGo{v, True{}, None{}}, Nil{}, binds_rev, frs})
-      anf_vs_go(vr, bk, intrs, fcache, ag_bs(_tmp), ag_frs(_tmp), Con{ag_t(_tmp), acc})
+      +_tmp = anf2_loop(500000n, bk, intrs, fcache, flats, AM2Run{AGo{v, True{}, None{}}, Nil{}, binds_rev, frs})
+      anf_vs_go(vr, bk, intrs, fcache, flats, ag_bs(_tmp), ag_frs(_tmp), Con{ag_t(_tmp), acc})
 
 def anf_maybe_ann(bs: List<&2, AnfBind>, mty: Maybe<&2, C.CTerm>, b: C.CTerm) -> C.CTerm:
   match bs mty:
@@ -1544,36 +1592,36 @@ def anf_maybe_ann(bs: List<&2, AnfBind>, mty: Maybe<&2, C.CTerm>, b: C.CTerm) ->
     case _ Some{T}:
       C.CAnn{b, T}
 
-def anf_let_split(need_split: Bool, bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, lks: List<&2, List<&2, U32>>, ids: List<&2, U32>, qs: List<&2, A.Quan>, vs: List<&2, C.CTerm>, body: C.CTerm, frs: U32) -> AnfOut:
+def anf_let_split(need_split: Bool, bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, flats: C.NameMap<Unit>, lks: List<&2, List<&2, U32>>, ids: List<&2, U32>, qs: List<&2, A.Quan>, vs: List<&2, C.CTerm>, body: C.CTerm, frs: U32) -> AnfOut:
   match need_split:
     case True{}:
       nested = split_let_nested(ids, vs, lks, qs, body)
-      +_tmp = anf2_loop(500000n, bk, intrs, fcache, AM2Run{AGo{nested, True{}, None{}}, Nil{}, Nil{}, frs})
+      +_tmp = anf2_loop(500000n, bk, intrs, fcache, flats, AM2Run{AGo{nested, True{}, None{}}, Nil{}, Nil{}, frs})
       AnfOut{wrap_anf_binds(ag_bs(_tmp), ag_t(_tmp)), ag_frs(_tmp)}
     case False{}:
-      +_tmp = anf_vs_go(vs, bk, intrs, fcache, Nil{}, frs, Nil{})
+      +_tmp = anf_vs_go(vs, bk, intrs, fcache, flats, Nil{}, frs, Nil{})
       ws = av_vs(_tmp)
       bs = av_bs(_tmp)
       frs2 = av_frs(_tmp)
       AnfOut{wrap_anf_binds(bs, C.CLet{lks, ids, qs, ws, body}), frs2}
 
-def anf_let_filtered(lt: C.CTerm, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, frs: U32) -> AnfOut:
+def anf_let_filtered(lt: C.CTerm, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, flats: C.NameMap<Unit>, frs: U32) -> AnfOut:
   match lt:
     case C.CLet{_, Nil{}, _, _, body}:
       AnfOut{body, frs}
     case C.CLet{lks, +ids, qs, +vs, body}:
       need_split = Bool.and(U32.is_ge(C.len_u32(ids), 2), any_not_call(vs, bk, intrs, fcache))
-      anf_let_split(need_split, bk, intrs, fcache, lks, ids, qs, vs, body, frs)
+      anf_let_split(need_split, bk, intrs, fcache, flats, lks, ids, qs, vs, body, frs)
     case other:
       AnfOut{other, frs}
 
-def anf(+bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, t: C.CTerm, +mty: Maybe<&2, C.CTerm>, frs: U32) -> AnfOut:
+def anf(+bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, +flats: C.NameMap<Unit>, t: C.CTerm, +mty: Maybe<&2, C.CTerm>, frs: U32) -> AnfOut:
   match t:
     case C.CLet{lks, ids, qs, vs, body}:
       fl = anf_filter_let_go(ids, vs, lks, qs, bk, intrs, fcache, body, Nil{}, Nil{}, Nil{}, Nil{})
-      anf_let_filtered(fl, bk, intrs, fcache, frs)
+      anf_let_filtered(fl, bk, intrs, fcache, flats, frs)
     case other:
-      +_tmp = anf2_loop(500000n, bk, intrs, fcache, AM2Run{AGo{other, True{}, mty}, Nil{}, Nil{}, frs})
+      +_tmp = anf2_loop(500000n, bk, intrs, fcache, flats, AM2Run{AGo{other, True{}, mty}, Nil{}, Nil{}, frs})
       +bs = ag_bs(_tmp)
       b = ag_t(_tmp)
       AnfOut{wrap_anf_binds(bs, anf_maybe_ann(bs, mty, b)), ag_frs(_tmp)}
@@ -1602,13 +1650,30 @@ def frame_at_str(fa: FrameAt) -> String:
     case FrameAt{False{}, m}:
       C.u32_show(m)
 
+def seg_new_kind(fid: String, def_k: List<&2, U32>, ret: IR.Lay, params: List<&2, String>, ks: List<&2, IR.WKind>, has_frame: Bool, frame_pop: U32, frame_at: List<&2, FrameAt>, kind: SegKind) -> Seg:
+  Seg{fid, def_k, ret, Nil{}, params, ks, has_frame, frame_pop, frame_at, Nil{}, 0, False{}, False{}, kind}
+
 def seg_new(fid: String, def_k: List<&2, U32>, ret: IR.Lay, params: List<&2, String>, ks: List<&2, IR.WKind>, has_frame: Bool, frame_pop: U32, frame_at: List<&2, FrameAt>) -> Seg:
-  Seg{fid, def_k, ret, Nil{}, params, ks, has_frame, frame_pop, frame_at, Nil{}, 0, False{}, False{}}
+  Seg{fid, def_k, ret, Nil{}, params, ks, has_frame, frame_pop, frame_at, Nil{}, 0, False{}, False{}, SKDef{}}
+
+def seg_is_native(seg: Seg) -> Bool:
+  match seg:
+    case Seg{_, _, _, _, _, _, _, _, _, _, _, _, _, SKNative{}}:
+      True{}
+    case _:
+      False{}
+
+def seg_is_clo(seg: Seg) -> Bool:
+  match seg:
+    case Seg{_, _, _, _, _, _, _, _, _, _, _, _, _, SKClo{}}:
+      True{}
+    case _:
+      False{}
 
 def seg_push_line(seg: Seg, line: String) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, +tab, sp, fk}:
-      Seg{fid, dk, ret, Con{IR.str_app(indent_str(tab), line), ls}, ps, ks, hf, fp, fa, refs, tab, sp, fk}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, +tab, sp, fk, kd}:
+      Seg{fid, dk, ret, Con{IR.str_app(indent_str(tab), line), ls}, ps, ks, hf, fp, fa, refs, tab, sp, fk, kd}
 
 def seg_push_lines(lines: List<&2, String>, seg: Seg) -> Seg:
   match lines:
@@ -1619,33 +1684,38 @@ def seg_push_lines(lines: List<&2, String>, seg: Seg) -> Seg:
 
 def seg_inc_tab(seg: Seg) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk}:
-      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, U32.add(tab, 1), sp, fk}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk, kd}:
+      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, U32.add(tab, 1), sp, fk, kd}
 
 def seg_dec_tab(seg: Seg) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, +tab, sp, fk}:
-      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, IR.pick_u32(U32.is_gt(tab, 0), U32.sub(tab, 1), 0), sp, fk}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, +tab, sp, fk, kd}:
+      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, IR.pick_u32(U32.is_gt(tab, 0), U32.sub(tab, 1), 0), sp, fk, kd}
 
 def seg_add_ref(seg: Seg, fid_ref: String) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk}:
-      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, Con{fid_ref, refs}, tab, sp, fk}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk, kd}:
+      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, Con{fid_ref, refs}, tab, sp, fk, kd}
 
 def seg_mark_spin(seg: Seg) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, _, fk}:
-      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, True{}, fk}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, _, fk, kd}:
+      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, True{}, fk, kd}
 
 def seg_mark_fork(seg: Seg, bang: Bool) -> Seg:
   match seg:
-    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk}:
-      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, Bool.or(fk, bang)}
+    case Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, fk, kd}:
+      Seg{fid, dk, ret, ls, ps, ks, hf, fp, fa, refs, tab, sp, Bool.or(fk, bang), kd}
 
 def sc_seg(sc: Scope) -> Seg:
   match sc:
     case Scope{s, _, _, _, _, _, _, _}:
       s
+
+def sc_def_k(sc: Scope) -> List<&2, U32>:
+  match sc:
+    case Scope{_, _, _, _, _, _, _, dk}:
+      dk
 
 def sc_set_seg(sc: Scope, s2: Seg) -> Scope:
   match sc:
@@ -1807,70 +1877,142 @@ def spare_take(spares: List<&2, Spare>, +cls: U32) -> SpareTake:
 
 # ---- Global Emitter State CEmit ----
 
+def opt_flats(o: OptInfo) -> C.NameMap<Unit>:
+  match o:
+    case OptInfo{fl, _, _, _, _}:
+      fl
+
+def opt_forkys(o: OptInfo) -> C.NameMap<Unit>:
+  match o:
+    case OptInfo{_, fk, _, _, _}:
+      fk
+
+def opt_has_any_fork(o: OptInfo) -> Bool:
+  match o:
+    case OptInfo{_, _, hf, _, _}:
+      hf
+
+def opt_any_open_hot(o: OptInfo) -> Bool:
+  match o:
+    case OptInfo{_, _, _, oh, _}:
+      oh
+
+def opt_hot_adts(o: OptInfo) -> C.NameMap<Unit>:
+  match o:
+    case OptInfo{_, _, _, _, ha}:
+      ha
+
+def ce_opt(ce: CEmit) -> OptInfo:
+  match ce:
+    case CEmit{_, _, _, _, _, _, _, _, _, _, _, _, _, o, _}:
+      o
+
+def ce_wq(ce: CEmit) -> WorkQ:
+  match ce:
+    case CEmit{_, _, _, _, _, _, _, _, _, _, _, _, _, _, w}:
+      w
+
+def ce_set_wq(ce: CEmit, w2: WorkQ) -> CEmit:
+  match ce:
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, _}:
+      CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, w2}
+
+def ce_flats(ce: CEmit) -> C.NameMap<Unit>:
+  opt_flats(ce_opt(ce))
+
+def ce_is_flat(ce: CEmit, k: List<&2, U32>) -> Bool:
+  C.nm_has(Unit, ce_flats(ce), k)
+
+def wq_add_wl_if(add: Bool, wq: WorkQ, +k: List<&2, U32>) -> WorkQ:
+  match add wq:
+    case False{} _:
+      wq
+    case True{} WorkQ{ws, wql, ss, sq}:
+      WorkQ{C.nm_set(Unit, ws, k, Unit{}), Con{k, wql}, ss, sq}
+
+def wq_queue_wl(bk: C.CBook, wq: WorkQ, +k: List<&2, U32>) -> WorkQ:
+  match wq:
+    case WorkQ{+ws, wql, ss, sq}:
+      is_def = C.nm_has(C.CTLD, IR.bk_tlds(bk), k)
+      not_seen = Bool.not(C.nm_has(Unit, ws, k))
+      wq_add_wl_if(Bool.and(is_def, not_seen), WorkQ{ws, wql, ss, sq}, k)
+
+def wq_add_spin_if(add: Bool, wq: WorkQ, +k: List<&2, U32>) -> WorkQ:
+  match add wq:
+    case False{} _:
+      wq
+    case True{} WorkQ{ws, wql, ss, sq}:
+      WorkQ{ws, wql, C.nm_set(Unit, ss, k, Unit{}), Con{k, sq}}
+
+def wq_queue_spin(wq: WorkQ, +k: List<&2, U32>) -> WorkQ:
+  match wq:
+    case WorkQ{ws, wql, +ss, sq}:
+      wq_add_spin_if(Bool.not(C.nm_has(Unit, ss, k)), WorkQ{ws, wql, ss, sq}, k)
+
 def ce_segs_rev(ce: CEmit) -> List<&2, Seg>:
   match ce:
-    case CEmit{_, _, _, _, _, s, _, _, _, _, _, _, _}:
+    case CEmit{_, _, _, _, _, s, _, _, _, _, _, _, _, _, _}:
       s
 
 def ce_clos_rev(ce: CEmit) -> List<&2, String>:
   match ce:
-    case CEmit{_, _, _, _, _, _, c, _, _, _, _, _, _}:
+    case CEmit{_, _, _, _, _, _, c, _, _, _, _, _, _, _, _}:
       c
 
 def ce_img_rev(ce: CEmit) -> List<&2, String>:
   match ce:
-    case CEmit{_, _, _, _, _, _, _, i, _, _, _, _, _}:
+    case CEmit{_, _, _, _, _, _, _, i, _, _, _, _, _, _, _}:
       i
 
 def ce_img_len(ce: CEmit) -> U32:
   match ce:
-    case CEmit{_, _, _, _, _, _, _, _, l, _, _, _, _}:
+    case CEmit{_, _, _, _, _, _, _, _, l, _, _, _, _, _, _}:
       l
 
 def ce_has_arr(ce: CEmit) -> Bool:
   match ce:
-    case CEmit{_, _, _, _, _, _, _, _, _, _, _, _, h}:
+    case CEmit{_, _, _, _, _, _, _, _, _, _, _, _, h, _, _}:
       h
 
 def ce_bk(ce: CEmit) -> C.CBook:
   match ce:
-    case CEmit{b, _, _, _, _, _, _, _, _, _, _, _, _}:
+    case CEmit{b, _, _, _, _, _, _, _, _, _, _, _, _, _, _}:
       b
 
 def ce_intrs(ce: CEmit) -> C.NameMap<IR.IntrC>:
   match ce:
-    case CEmit{_, i, _, _, _, _, _, _, _, _, _, _, _}:
+    case CEmit{_, i, _, _, _, _, _, _, _, _, _, _, _, _, _}:
       i
 
 def ce_fcache(ce: CEmit) -> C.NameMap<IR.FunInfo>:
   match ce:
-    case CEmit{_, _, _, f, _, _, _, _, _, _, _, _, _}:
+    case CEmit{_, _, _, f, _, _, _, _, _, _, _, _, _, _, _}:
       f
 
 def ce_frs(ce: CEmit) -> U32:
   match ce:
-    case CEmit{_, _, _, _, _, _, _, _, _, _, _, fr, _}:
+    case CEmit{_, _, _, _, _, _, _, _, _, _, _, fr, _, _, _}:
       fr
 
 def ce_set_frs(ce: CEmit, fr2: U32) -> CEmit:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, _, ha}:
-      CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr2, ha}
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, _, ha, opt, wq}:
+      CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr2, ha, opt, wq}
 
 def ce_mark_arr(ce: CEmit) -> CEmit:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, _}:
-      CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, True{}}
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, _, opt, wq}:
+      CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, True{}, opt, wq}
 
 def ce_push_seg(ce: CEmit, s: Seg) -> CEmit:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha}:
-      CEmit{bk, intrs, ig, fc, nc, Con{s, sg}, cl, im, il, lt, sc, fr, ha}
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
+      CEmit{bk, intrs, ig, fc, nc, Con{s, sg}, cl, im, il, lt, sc, fr, ha, opt, wq}
 
 def ce_add_clo(ce: CEmit, fid: String) -> CEmit:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha}:
-      CEmit{bk, intrs, ig, fc, nc, sg, Con{fid, cl}, im, il, lt, sc, fr, ha}
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
+      CEmit{bk, intrs, ig, fc, nc, sg, Con{fid, cl}, im, il, lt, sc, fr, ha, opt, wq}
 
 def ci_id(o: CeIdOut) -> String:
   match o:
@@ -1884,15 +2026,23 @@ def ci_ce(o: CeIdOut) -> CEmit:
 
 def ce_cid(ce: CEmit, k: List<&2, U32>) -> CeIdOut:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha}:
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
       +_tmp = IR.cid_mac(ig, k)
-      CeIdOut{IR.id_str(_tmp), CEmit{bk, intrs, IR.id_gen(_tmp), fc, nc, sg, cl, im, il, lt, sc, fr, ha}}
+      CeIdOut{IR.id_str(_tmp), CEmit{bk, intrs, IR.id_gen(_tmp), fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}}
 
-def ce_fid(ce: CEmit, k: List<&2, U32>) -> CeIdOut:
+def ce_fid(ce: CEmit, +k: List<&2, U32>) -> CeIdOut:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha}:
+    case CEmit{+bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
       +_tmp = IR.seg_fid(ig, k)
-      CeIdOut{IR.id_str(_tmp), CEmit{bk, intrs, IR.id_gen(_tmp), fc, nc, sg, cl, im, il, lt, sc, fr, ha}}
+      wq2 = wq_queue_wl(bk, wq, k)
+      CeIdOut{IR.id_str(_tmp), CEmit{bk, intrs, IR.id_gen(_tmp), fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq2}}
+
+def ce_spin_fid(ce: CEmit, +k: List<&2, U32>) -> CeIdOut:
+  match ce:
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
+      +_tmp = IR.name_id(ig, C.str_to_bytes("spin_"), k)
+      wq2 = wq_queue_spin(wq, k)
+      CeIdOut{IR.id_str(_tmp), CEmit{bk, intrs, IR.id_gen(_tmp), fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq2}}
 
 def cn_name(o: CeNameOut) -> List<&2, U32>:
   match o:
@@ -1906,9 +2056,9 @@ def cn_ce(o: CeNameOut) -> CEmit:
 
 def ce_seg_name(ce: CEmit, def_k: List<&2, U32>, stem: String) -> CeNameOut:
   match ce:
-    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, +sc, fr, ha}:
+    case CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, +sc, fr, ha, opt, wq}:
       nm = C.rev_u32_app(def_k, Con{36, C.rev_u32_app(C.str_to_bytes(stem), C.str_to_bytes(C.u32_show(sc)))})
-      CeNameOut{nm, CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, U32.add(sc, 1), fr, ha}}
+      CeNameOut{nm, CEmit{bk, intrs, ig, fc, nc, sg, cl, im, il, lt, U32.add(sc, 1), fr, ha, opt, wq}}
 
 def cl_lay(o: CeLayOut) -> IR.Lay:
   match o:
@@ -1924,13 +2074,13 @@ def ce_node_got(ml: Maybe<&2, IR.Lay>, ce: CEmit, +k: List<&2, U32>) -> CeLayOut
   match ml ce:
     case Some{l} _:
       CeLayOut{l, ce}
-    case None{} CEmit{+bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha}:
+    case None{} CEmit{+bk, intrs, ig, fc, nc, sg, cl, im, il, lt, sc, fr, ha, opt, wq}:
       +l = IR.lay_node(bk, k)
-      CeLayOut{l, CEmit{bk, intrs, ig, fc, C.nm_set(IR.Lay, nc, k, l), sg, cl, im, il, lt, sc, fr, ha}}
+      CeLayOut{l, CEmit{bk, intrs, ig, fc, C.nm_set(IR.Lay, nc, k, l), sg, cl, im, il, lt, sc, fr, ha, opt, wq}}
 
 def ce_lay_node(+ce: CEmit, +k: List<&2, U32>) -> CeLayOut:
   match ce:
-    case CEmit{_, _, _, _, nc, _, _, _, _, _, _, _, _}:
+    case CEmit{_, _, _, _, nc, _, _, _, _, _, _, _, _, _, _}:
       ce_node_got(C.nm_get(IR.Lay, nc, k), ce, k)
 
 def cs_at(o: CeStatOut) -> U32:
@@ -1954,16 +2104,16 @@ def ce_stat_got(mo: Maybe<&2, U32>, ce: CEmit, key: List<&2, U32>, exprs: List<&
   match mo ce:
     case Some{at} _:
       CeStatOut{at, ce}
-    case None{} CEmit{bk, intrs, ig, fc, nc, sg, cl, im, +il, lt, sc, fr, ha}:
+    case None{} CEmit{bk, intrs, ig, fc, nc, sg, cl, im, +il, lt, sc, fr, ha, opt, wq}:
       +exprs2 = exprs
       im2 = push_img_rev(exprs2, im, il)
       il2 = U32.add(il, len_strs(exprs2))
       lt2 = C.nm_set(U32, lt, key, il)
-      CeStatOut{il, CEmit{bk, intrs, ig, fc, nc, sg, cl, im2, il2, lt2, sc, fr, ha}}
+      CeStatOut{il, CEmit{bk, intrs, ig, fc, nc, sg, cl, im2, il2, lt2, sc, fr, ha, opt, wq}}
 
 def ce_stat_add(+ce: CEmit, +exprs: List<&2, String>) -> CeStatOut:
   match ce:
-    case CEmit{_, _, _, _, _, _, _, _, _, lt, _, _, _}:
+    case CEmit{_, _, _, _, _, _, _, _, _, lt, _, _, _, _, _}:
       +key = C.str_to_bytes(join_strs(exprs, ", "))
       ce_stat_got(C.nm_get(U32, lt, key), ce, key, exprs)
 
@@ -2006,40 +2156,60 @@ def seal_word(seal: Bool, w: String) -> String:
     case False{}:
       w
 
-def node_fill_lines(exprs: List<&2, String>, +nd: String, +j: U32, +seal: Bool, sc: Scope) -> Scope:
+def kd_is_box(kd: IR.WKind) -> Bool:
+  match kd:
+    case IR.KBox{}:
+      True{}
+    case _:
+      False{}
+
+def node_fill_lines_ks(exprs: List<&2, String>, +ks: List<&2, IR.WKind>, +nd: String, +j: U32, +seal: Bool, sc: Scope) -> Scope:
   match exprs:
     case Nil{}:
       sc
     case Con{w, rest}:
-      line = C.flatten_rev_chunks(Con{";", Con{seal_word(seal, w), Con{" = ", Con{"]", Con{C.u32_show(j), Con{" + ", Con{nd, Con{"e.mem[", Nil{}}}}}}}}}, SNil{})
-      node_fill_lines(rest, nd, U32.add(j, 1), seal, sc_push(sc, line))
+      kd = hd_wkind(ks)
+      kr = tl_wkind(ks)
+      do_s = Bool.and(seal, kd_is_box(kd))
+      line = C.flatten_rev_chunks(Con{";", Con{seal_word(do_s, w), Con{" = ", Con{"]", Con{C.u32_show(j), Con{" + ", Con{nd, Con{"e.mem[", Nil{}}}}}}}}}, SNil{})
+      node_fill_lines_ks(rest, kr, nd, U32.add(j, 1), seal, sc_push(sc, line))
 
-def node_fill(sc: Scope, k: List<&2, U32>, alloc: String, exprs: List<&2, String>, seal: Bool) -> LocalOut:
+def node_fill_ks(sc: Scope, k: List<&2, U32>, alloc: String, exprs: List<&2, String>, ks: List<&2, IR.WKind>, seal: Bool) -> LocalOut:
   +_tmp = name_local(sc, k)
   +nd = lo_name(_tmp)
   sc1 = lo_sc(_tmp)
   l0 = C.flatten_rev_chunks(Con{";", Con{alloc, Con{" = ", Con{nd, Con{"u64 ", Nil{}}}}}}, SNil{})
-  LocalOut{nd, node_fill_lines(exprs, nd, 0, seal, sc_push(sc1, l0))}
+  LocalOut{nd, node_fill_lines_ks(exprs, ks, nd, 0, seal, sc_push(sc1, l0))}
 
-def is_unsealed_ctr2(mc: Maybe<&2, C.CCtrInfo>) -> Bool:
+def node_fill(sc: Scope, k: List<&2, U32>, alloc: String, exprs: List<&2, String>, seal: Bool) -> LocalOut:
+  node_fill_ks(sc, k, alloc, exprs, Nil{}, seal)
+
+def adt_is_hot(+opt: OptInfo, +fam: List<&2, U32>) -> Bool:
+  is_io = C.u32_list_eq(fam, C.str_to_bytes("IO.OP"))
+  Bool.and(Bool.not(is_io), Bool.or(opt_any_open_hot(opt), C.nm_has(Unit, opt_hot_adts(opt), fam)))
+
+def ctr_fam_is_hot(mc: Maybe<&2, C.CCtrInfo>, opt: OptInfo) -> Bool:
   match mc:
     case Some{C.CCtrInfo{_, _, _, fam}}:
-      C.u32_list_eq(fam, C.str_to_bytes("IO.OP"))
+      adt_is_hot(opt, fam)
     case None{}:
-      True{}
+      False{}
 
-def ctr_is_hot(bk: C.CBook, k: List<&2, U32>) -> Bool:
-  Bool.not(is_unsealed_ctr2(C.nm_get(C.CCtrInfo, IR.bk_ctrs(bk), k)))
+def ctr_needs_take(bk: C.CBook, opt: OptInfo, k: List<&2, U32>) -> Bool:
+  ctr_fam_is_hot(C.nm_get(C.CCtrInfo, IR.bk_ctrs(bk), k), opt)
 
-def ctr_build_alloc(st: SpareTake, +alloc: String, sc: Scope, exprs: List<&2, String>, seal: Bool, cid: String, ce: CEmit) -> StrOut:
+def ctr_needs_seal(bk: C.CBook, opt: OptInfo, k: List<&2, U32>, node: IR.Lay) -> Bool:
+  Bool.and(ctr_needs_take(bk, opt, k), IR.lay_has_box(node))
+
+def ctr_build_alloc(st: SpareTake, +alloc: String, sc: Scope, exprs: List<&2, String>, ks: List<&2, IR.WKind>, seal: Bool, cid: String, ce: CEmit) -> StrOut:
   match st sc:
     case SpareHit{+sp_nm, rest_sp} Scope{seg, fr, lo, _, us, uk, re, dk}:
       got = C.flatten_rev_chunks(Con{alloc, Con{" : ", Con{sp_nm, Con{" >= HEAP_OFF ? ", Con{sp_nm, Nil{}}}}}}, SNil{})
-      +_tmp = node_fill(Scope{seg, fr, lo, rest_sp, us, uk, re, dk}, C.str_to_bytes("nd"), got, exprs, seal)
+      +_tmp = node_fill_ks(Scope{seg, fr, lo, rest_sp, us, uk, re, dk}, C.str_to_bytes("nd"), got, exprs, ks, seal)
       res = C.flatten_rev_chunks(Con{")", Con{lo_name(_tmp), Con{", ", Con{cid, Con{"term_ctr(", Nil{}}}}}}, SNil{})
       StrOut{res, lo_sc(_tmp), ce}
     case SpareMiss{rest_sp} Scope{seg, fr, lo, _, us, uk, re, dk}:
-      +_tmp = node_fill(Scope{seg, fr, lo, rest_sp, us, uk, re, dk}, C.str_to_bytes("nd"), alloc, exprs, seal)
+      +_tmp = node_fill_ks(Scope{seg, fr, lo, rest_sp, us, uk, re, dk}, C.str_to_bytes("nd"), alloc, exprs, ks, seal)
       res = C.flatten_rev_chunks(Con{")", Con{lo_name(_tmp), Con{", ", Con{cid, Con{"term_ctr(", Nil{}}}}}}, SNil{})
       StrOut{res, lo_sc(_tmp), ce}
 
@@ -2050,7 +2220,7 @@ def hd_str_0(xs: List<&2, String>) -> String:
     case Nil{}:
       "0"
 
-def ctr_build_kind2(is_pak: Bool, stat: Bool, cid: String, +exprs: List<&2, String>, seal: Bool, sc: Scope, ce: CEmit) -> StrOut:
+def ctr_build_kind2(is_pak: Bool, stat: Bool, cid: String, +exprs: List<&2, String>, ks: List<&2, IR.WKind>, seal: Bool, sc: Scope, ce: CEmit) -> StrOut:
   match is_pak stat sc:
     case True{} _ _:
       res = C.flatten_rev_chunks(Con{")", Con{hd_str_0(exprs), Con{", ", Con{cid, Con{"term_pak(", Nil{}}}}}}, SNil{})
@@ -2062,18 +2232,18 @@ def ctr_build_kind2(is_pak: Bool, stat: Bool, cid: String, +exprs: List<&2, Stri
     case False{} False{} Scope{seg, fr, lo, spares, us, uk, re, dk}:
       +cls = IR.cls_fit(len_strs(exprs))
       alloc = C.flatten_rev_chunks(Con{")", Con{C.u32_show(cls), Con{"heap_alloc(e, ", Nil{}}}}, SNil{})
-      ctr_build_alloc(spare_take(spares, cls), alloc, Scope{seg, fr, lo, Nil{}, us, uk, re, dk}, exprs, seal, cid, ce)
+      ctr_build_alloc(spare_take(spares, cls), alloc, Scope{seg, fr, lo, Nil{}, us, uk, re, dk}, exprs, ks, seal, cid, ce)
 
 def ctr_build(ce: CEmit, sc: Scope, +k: List<&2, U32>, +exprs: List<&2, String>, stat: Bool) -> StrOut:
   +_tmp1 = ce_cid(ce, k)
   cid = ci_id(_tmp1)
   ce1 = ci_ce(_tmp1)
   +_tmp2 = ce_lay_node(ce1, k)
-  node = cl_lay(_tmp2)
+  +node = cl_lay(_tmp2)
   +ce2 = cl_ce(_tmp2)
   is_pak = Bool.or(IR.lay_is_single_w32(node), U32.is_eq(len_strs(exprs), 0))
-  seal = ctr_is_hot(ce_bk(ce2), k)
-  ctr_build_kind2(is_pak, stat, cid, exprs, seal, sc, ce2)
+  seal = ctr_needs_seal(ce_bk(ce2), ce_opt(ce2), k, node)
+  ctr_build_kind2(is_pak, stat, cid, exprs, IR.lay_ks(node), seal, sc, ce2)
 
 # Unpack fields of an unboxed Val for arm k
 
@@ -2207,13 +2377,21 @@ def node_fields_spare(tail: Bool, s: Spare, sc: Scope) -> Scope:
     case False{} _:
       sc_push(sc, spare_free_line(s))
 
-def node_fields_packed(is_pak: Bool, +node: IR.Lay, +t: String, tail: Bool, sc: Scope, ce: CEmit) -> FieldsOut:
-  match is_pak:
-    case True{}:
+def mk_mem_exprs_go(fuel: Nat, +sp: String, +j: U32, acc: List<&2, String>) -> List<&2, String>:
+  match fuel:
+    case 0n:
+      C.rev_strs(acc, Nil{})
+    case 1n+f:
+      ex = C.flatten_rev_chunks(Con{"]", Con{C.u32_show(j), Con{" + ", Con{sp, Con{"e.mem[", Nil{}}}}}}, SNil{})
+      mk_mem_exprs_go(f, sp, U32.add(j, 1), Con{ex, acc})
+
+def node_fields_packed(is_pak: Bool, taken: Bool, +node: IR.Lay, +t: String, tail: Bool, sc: Scope, ce: CEmit) -> FieldsOut:
+  match is_pak taken:
+    case True{} _:
       loc_s = C.flatten_rev_chunks(Con{")", Con{t, Con{"term_loc(", Nil{}}}}, SNil{})
       ws = repeat_str(IR.len_kinds(IR.lay_ks(node)), loc_s)
       FieldsOut{val_arm0(Val{ws, node, False{}}), sc, ce}
-    case False{}:
+    case False{} True{}:
       +ks = IR.lay_ks(node)
       +n = IR.len_kinds(ks)
       +_tmp1 = name_local(sc, C.str_to_bytes("sp"))
@@ -2232,12 +2410,28 @@ def node_fields_packed(is_pak: Bool, +node: IR.Lay, +t: String, tail: Bool, sc: 
       cls = IR.cls_fit(n)
       sc5 = node_fields_spare(tail, Spare{cls, sp}, sc4)
       FieldsOut{val_arm0(Val{ws, node, False{}}), sc5, ce}
+    case False{} False{}:
+      +ks = IR.lay_ks(node)
+      +n = IR.len_kinds(ks)
+      +_tmp1 = name_local(sc, C.str_to_bytes("sp"))
+      +sp = lo_name(_tmp1)
+      sc1 = lo_sc(_tmp1)
+      l_sp = C.flatten_rev_chunks(Con{");", Con{t, Con{" = term_loc(", Con{sp, Con{"u64 ", Nil{}}}}}}, SNil{})
+      sc2 = sc_push(sc1, l_sp)
+      exprs = mk_mem_exprs_go(U32.to_nat(n), sp, 0, Nil{})
+      +_tmp3 = emit_hold(exprs, ks, C.str_to_bytes("f"), sc2, Nil{})
+      ws = ho_names(_tmp3)
+      sc4 = ho_sc(_tmp3)
+      cls = IR.cls_fit(n)
+      sc5 = node_fields_spare(tail, Spare{cls, sp}, sc4)
+      FieldsOut{val_arm0(Val{ws, node, False{}}), sc5, ce}
 
-def node_fields(ce: CEmit, sc: Scope, t: String, k: List<&2, U32>, tail: Bool) -> FieldsOut:
+def node_fields(ce: CEmit, sc: Scope, t: String, +k: List<&2, U32>, tail: Bool) -> FieldsOut:
   +_tmp = ce_lay_node(ce, k)
   +node = cl_lay(_tmp)
-  ce1 = cl_ce(_tmp)
-  node_fields_packed(IR.lay_packed(node), node, t, tail, sc, ce1)
+  +ce1 = cl_ce(_tmp)
+  taken = ctr_needs_take(ce_bk(ce1), ce_opt(ce1), k)
+  node_fields_packed(IR.lay_packed(node), taken, node, t, tail, sc, ce1)
 
 # ---- CEK val_to / val_box / val_unbox ----
 # Handles converting Val from any Lay to any target Lay (including nested packed ADTs!)
@@ -2408,7 +2602,7 @@ def keep_stk_pfx_idx(mi: Maybe<&2, U32>, fas: List<&2, FrameAt>) -> String:
 
 def keep_stk_pfx(seg: Seg, w: String) -> String:
   match seg:
-    case Seg{_, _, _, _, params, _, True{}, 0, fa, _, _, _, _}:
+    case Seg{_, _, _, _, params, _, True{}, 0, fa, _, _, _, _, _}:
       keep_stk_pfx_idx(find_param_idx_go(params, w, 0), fa)
     case _:
       ""
@@ -3280,22 +3474,22 @@ def emit_p_assigns(ps: List<&2, String>, +i: U32, sc: Scope) -> Scope:
 
 def seg_def_k(seg: Seg) -> List<&2, U32>:
   match seg:
-    case Seg{_, dk, _, _, _, _, _, _, _, _, _, _, _}:
+    case Seg{_, dk, _, _, _, _, _, _, _, _, _, _, _, _}:
       dk
 
 def seg_fid_of(seg: Seg) -> String:
   match seg:
-    case Seg{f, _, _, _, _, _, _, _, _, _, _, _, _}:
+    case Seg{f, _, _, _, _, _, _, _, _, _, _, _, _, _}:
       f
 
 def seg_ret_of(seg: Seg) -> IR.Lay:
   match seg:
-    case Seg{_, _, r, _, _, _, _, _, _, _, _, _, _}:
+    case Seg{_, _, r, _, _, _, _, _, _, _, _, _, _, _}:
       r
 
 def seg_params_of(seg: Seg) -> List<&2, String>:
   match seg:
-    case Seg{_, _, _, _, ps, _, _, _, _, _, _, _, _}:
+    case Seg{_, _, _, _, ps, _, _, _, _, _, _, _, _, _}:
       ps
 
 def jump_cond_str(bang: Bool, fid: String) -> String:
@@ -3328,14 +3522,24 @@ def emit_jump_tail(is_self: Bool, +fid: String, sc: Scope) -> Scope:
       sc2 = emit_p_assigns(seg_params_of(seg1), 0, sc1)
       sc_push(sc2, C.flatten_rev_chunks(Con{");", Con{seg_fid_of(seg1), Con{"WL_AGAIN(", Nil{}}}}, SNil{}))
 
+def emit_jump_fid(is_self: Bool, ce: CEmit, k: List<&2, U32>, cur_fid: String) -> CeIdOut:
+  match is_self:
+    case True{}:
+      CeIdOut{cur_fid, ce}
+    case False{}:
+      ce_fid(ce, k)
+
 def emit_jump(ce: CEmit, sc: Scope, +args: List<&2, String>, +k: List<&2, U32>, +bang: Bool) -> ScCeOut:
-  +_tmp = ce_fid(ce, k)
-  +fid = ci_id(_tmp)
-  ce1 = ci_ce(_tmp)
   +sc0 = sc
-  sc1 = sc_set_seg(sc0, seg_mark_fork(sc_seg(sc0), bang))
-  +is_self = C.u32_list_eq(seg_def_k(sc_seg(sc0)), k)
-  do_off = Bool.or(bang, Bool.not(is_self))
+  +seg0 = sc_seg(sc0)
+  +is_self = C.u32_list_eq(seg_def_k(seg0), k)
+  +_tmp = emit_jump_fid(is_self, ce, k, seg_fid_of(seg0))
+  +fid = ci_id(_tmp)
+  +ce1 = ci_ce(_tmp)
+  +opt = ce_opt(ce1)
+  sc1 = sc_set_seg(sc0, seg_mark_fork(seg0, bang))
+  can_seq0 = Bool.and(opt_has_any_fork(opt), Bool.or(seg_is_clo(seg0), C.nm_has(Unit, opt_forkys(opt), sc_def_k(sc0))))
+  do_off = Bool.or(bang, Bool.and(Bool.not(is_self), can_seq0))
   sc2 = emit_jump_offload2(do_off, bang, fid, args, sc1)
   sc3 = emit_r_assigns(args, 0, sc2)
   sc4 = emit_jump_tail(is_self, fid, sc3)
@@ -3441,13 +3645,8 @@ def sc_fresh(sc: Scope) -> C.NameMap<U32>:
     case Scope{_, fr, _, _, _, _, _, _}:
       fr
 
-def sc_def_k(sc: Scope) -> List<&2, U32>:
-  match sc:
-    case Scope{_, _, _, _, _, _, _, dk}:
-      dk
-
-def seg_open(+ce: CEmit, +old_sc: Scope, +fid: String, +seg_def: List<&2, U32>, +ret: IR.Lay, +has_frame: Bool, +frame_pop: U32, +frame_at: List<&2, FrameAt>, +caps: List<&2, LiveCap>, +res_nm: List<&2, U32>, +res_lay: IR.Lay, +rest: List<&2, C.CTerm>) -> SegOpenOut:
-  dummy_seg = seg_new(fid, seg_def, ret, Nil{}, Nil{}, has_frame, frame_pop, frame_at)
+def seg_open_kind(+ce: CEmit, +old_sc: Scope, +fid: String, +seg_def: List<&2, U32>, +ret: IR.Lay, +has_frame: Bool, +frame_pop: U32, +frame_at: List<&2, FrameAt>, +caps: List<&2, LiveCap>, +res_nm: List<&2, U32>, +res_lay: IR.Lay, +rest: List<&2, C.CTerm>, +kind: SegKind) -> SegOpenOut:
+  dummy_seg = seg_new_kind(fid, seg_def, ret, Nil{}, Nil{}, has_frame, frame_pop, frame_at, kind)
   sc0 : Scope = Scope{dummy_seg, sc_fresh(old_sc), sc_locals(old_sc), Nil{}, C.ITEmp{}, Nil{}, Nil{}, sc_def_k(old_sc)}
   +_tmp1 = fresh_caps_go(caps, sc_locals(old_sc), sc0, Nil{}, Nil{}, Nil{})
   +_tmp2 = fresh_ws_for_lay(IR.lay_ks(res_lay), res_nm, fco_sc(_tmp1), Nil{})
@@ -3455,9 +3654,12 @@ def seg_open(+ce: CEmit, +old_sc: Scope, +fid: String, +seg_def: List<&2, U32>, 
   sc1 = ho_sc(_tmp2)
   all_ps = app_strs(fco_ps(_tmp1), rws)
   all_ks = IR.app_kinds(fco_ks(_tmp1), IR.lay_ks(res_lay))
-  real_seg = seg_new(fid, seg_def, ret, all_ps, all_ks, has_frame, frame_pop, frame_at)
+  real_seg = seg_new_kind(fid, seg_def, ret, all_ps, all_ks, has_frame, frame_pop, frame_at, kind)
   sc2 = bind_caps_go(caps, fco_vals(_tmp1), ce, sc_set_seg(sc1, real_seg), rest)
   SegOpenOut{sc2, Val{rws, res_lay, False{}}}
+
+def seg_open(ce: CEmit, old_sc: Scope, fid: String, seg_def: List<&2, U32>, ret: IR.Lay, has_frame: Bool, frame_pop: U32, frame_at: List<&2, FrameAt>, caps: List<&2, LiveCap>, res_nm: List<&2, U32>, res_lay: IR.Lay, rest: List<&2, C.CTerm>) -> SegOpenOut:
+  seg_open_kind(ce, old_sc, fid, seg_def, ret, has_frame, frame_pop, frame_at, caps, res_nm, res_lay, rest, SKDef{})
 
 # Emit word bit extraction for raw Word match on U32/F32
 
@@ -3904,16 +4106,34 @@ def arr_op(ce: CEmit, sc: Scope, +k: List<&2, U32>, el: IR.Lay, args: List<&2, V
   is_swap = C.u32_list_eq(k, C.str_to_bytes("Array.swap"))
   arr_op_dispatch(is_new, is_size, is_raw, is_get, is_swap, el, args, sc, ce)
 
+def emit_o_assigns(ws: List<&2, String>, +i: U32, sc: Scope) -> Scope:
+  match ws:
+    case Nil{}:
+      sc
+    case Con{w, rest}:
+      line = C.flatten_rev_chunks(Con{";", Con{w, Con{"] = ", Con{C.u32_show(i), Con{"o[", Nil{}}}}}}, SNil{})
+      emit_o_assigns(rest, U32.add(i, 1), sc_push(sc, line))
+
+def emit_put_kind(is_nat: Bool, +ce0: CEmit, sc: Scope, v: Val) -> ScCeOut:
+  match is_nat:
+    case True{}:
+      +sc1 = bind_dead(ce0, sc, Nil{})
+      ret_lay = seg_ret_of(sc_seg(sc1))
+      +_tmp = val_to(ce0, sc1, v, ret_lay)
+      sc2 = emit_o_assigns(val_ws(vo_v(_tmp)), 0, vo_sc(_tmp))
+      ScCeOut{sc2, vo_ce(_tmp)}
+    case False{}:
+      +sc1 = spare_flush(bind_dead(ce0, sc, Nil{}))
+      ret_lay = seg_ret_of(sc_seg(sc1))
+      +_tmp = val_to(ce0, sc1, v, ret_lay)
+      +ws = val_ws(vo_v(_tmp))
+      sc2 = emit_r_assigns(ws, 0, vo_sc(_tmp))
+      ret_l = C.flatten_rev_chunks(Con{");", Con{C.u32_show(len_strs(ws)), Con{"WL_RETN(", Nil{}}}}, SNil{})
+      ScCeOut{sc_push(sc2, ret_l), vo_ce(_tmp)}
+
 def emit_put(ce: CEmit, sc: Scope, v: Val) -> ScCeOut:
-  +ce0 = ce
-  sc1 = spare_flush(bind_dead(ce0, sc, Nil{}))
-  +sc1b = sc1
-  ret_lay = seg_ret_of(sc_seg(sc1b))
-  +_tmp = val_to(ce0, sc1b, v, ret_lay)
-  +ws = val_ws(vo_v(_tmp))
-  sc2 = emit_r_assigns(ws, 0, vo_sc(_tmp))
-  ret_l = C.flatten_rev_chunks(Con{");", Con{C.u32_show(len_strs(ws)), Con{"WL_RETN(", Nil{}}}}, SNil{})
-  ScCeOut{sc_push(sc2, ret_l), vo_ce(_tmp)}
+  +sc0 = sc
+  emit_put_kind(seg_is_native(sc_seg(sc0)), ce, sc0, v)
 
 # ---- Unified CEK Body & Expression Emitter ----
 # Single unified CEK machine handles emit_expr, emit_body, emit_match, emit_clo, emit_fork!
@@ -3983,7 +4203,7 @@ def start_clo(x: C.CTerm, mty: Maybe<&2, C.CTerm>, ks: List<&2, EmK>, +sc: Scope
   clo_str = so_s(_tmp4)
   +sc2 = so_sc(_tmp4)
   +ce2 = so_ce(_tmp4)
-  +_tmp5 = seg_open(ce2, sc2, cfid, cname, IR.lay_box(), False{}, 0, Nil{}, caps, C.str_to_bytes("x"), IR.lay_box(), Con{x2, Nil{}})
+  +_tmp5 = seg_open_kind(ce2, sc2, cfid, cname, IR.lay_box(), False{}, 0, Nil{}, caps, C.str_to_bytes("x"), IR.lay_box(), Con{x2, Nil{}}, SKClo{})
   EMRun{EmBody{x2, mty, Con{soo_rv(_tmp5), Nil{}}}, Con{EKCloFinish{sc2, clo_str}, ks}, soo_sc(_tmp5), ce2}
 
 # Pack word bits OR expression for U32{w}/F32{w}
@@ -4534,10 +4754,10 @@ def em_body_lam_wnf(w: C.CTerm, k: List<&2, U32>, i: U32, +body: C.CTerm, args: 
     case _ Nil{}:
       EMRun{EmSegDone{}, ks, sc, ce}
 
-def first_v_is_call(vs: List<&2, C.CTerm>, bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>) -> Bool:
+def first_v_is_call(vs: List<&2, C.CTerm>, bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, flats: C.NameMap<Unit>) -> Bool:
   match vs:
     case Con{v0, _}:
-      anf_is_call(term_spine(bk, intrs, fcache, v0))
+      anf_should_cut(term_spine(bk, intrs, fcache, v0), flats)
     case Nil{}:
       False{}
 
@@ -4563,6 +4783,15 @@ def em_body_tail_wrap(need_wrap: Bool, dk: List<&2, U32>, bang: Bool, xs: List<&
     case False{}:
       EMRun{EmList{xs, map_some_lays(lays, Nil{}), Nil{}, Nil{}, Nil{}}, Con{EKTailCall{dk, bang, lays}, ks}, sc_set_rest(sc, Nil{}), ce}
 
+def em_body_tail_spin(do_spin: Bool, +dk: List<&2, U32>, bang: Bool, xs: List<&2, C.CTerm>, +lays: List<&2, IR.Lay>, +ret: IR.Lay, x: C.CTerm, mty: Maybe<&2, C.CTerm>, ks: List<&2, EmK>, +sc: Scope, ce: CEmit) -> EmMach:
+  match do_spin:
+    case True{}:
+      EMRun{EmList{xs, map_some_lays(lays, Nil{}), Nil{}, Nil{}, Nil{}}, Con{EKSpinCall{dk, lays}, Con{EKPut{}, ks}}, sc_set_rest(sc, Nil{}), ce}
+    case False{}:
+      +seg_ret = seg_ret_of(sc_seg(sc))
+      need_wrap = Bool.and(Bool.not(IR.lay_eq(seg_ret, ret)), Bool.or(IR.lay_has_arms(seg_ret), IR.lay_has_arms(ret)))
+      em_body_tail_wrap(need_wrap, dk, bang, xs, lays, x, mty, ks, sc, ce)
+
 def em_body_tail_call_m(mk: Maybe<&2, List<&2, U32>>, +ck: Spine, x: C.CTerm, mty: Maybe<&2, C.CTerm>, ks: List<&2, EmK>, +sc: Scope, +ce: CEmit) -> EmMach:
   match mk:
     case None{}:
@@ -4571,10 +4800,10 @@ def em_body_tail_call_m(mk: Maybe<&2, List<&2, U32>>, +ck: Spine, x: C.CTerm, mt
     case Some{+dk}:
       +_fi = get_fun_info(ce_bk(ce), ce_fcache(ce), dk)
       lays = fi_lays(_fi)
-      +ret = fi_ret(_fi)
-      +seg_ret = seg_ret_of(sc_seg(sc))
-      need_wrap = Bool.and(Bool.not(IR.lay_eq(seg_ret, ret)), Bool.or(IR.lay_has_arms(seg_ret), IR.lay_has_arms(ret)))
-      em_body_tail_wrap(need_wrap, dk, sp_bang(ck), sp_xs(ck), lays, x, mty, ks, sc, ce)
+      ret = fi_ret(_fi)
+      +bang = sp_bang(ck)
+      do_spin = Bool.and(Bool.not(bang), Bool.and(ce_is_flat(ce, dk), Bool.not(C.u32_list_eq(seg_def_k(sc_seg(sc)), dk))))
+      em_body_tail_spin(do_spin, dk, bang, sp_xs(ck), lays, ret, x, mty, ks, sc, ce)
 
 def em_body_tail_call(+ck: Spine, x: C.CTerm, mty: Maybe<&2, C.CTerm>, ks: List<&2, EmK>, sc: Scope, ce: CEmit) -> EmMach:
   em_body_tail_call_m(sp_k(ck), ck, x, mty, ks, sc, ce)
@@ -4687,11 +4916,19 @@ def em_expr_eta_chk(meta: Maybe<&2, IR.SubOut>, sp: Spine, mty: Maybe<&2, C.CTer
     case None{}:
       em_expr_non_eta(sp, mty, mat, ks, sc, ce)
 
+def em_expr_spin_chk(is_fl: Bool, mk: Maybe<&2, List<&2, U32>>, +sp: Spine, x: C.CTerm, mty: Maybe<&2, C.CTerm>, mat: Maybe<&2, IR.Lay>, ks: List<&2, EmK>, +sc: Scope, +ce: CEmit) -> EmMach:
+  match is_fl mk:
+    case True{} Some{+dk}:
+      +lays = fi_lays(get_fun_info(ce_bk(ce), ce_fcache(ce), dk))
+      EMRun{EmList{sp_xs(sp), map_some_lays(lays, Nil{}), Nil{}, Nil{}, sc_rest(sc)}, Con{EKSpinCall{dk, lays}, ks}, sc, ce}
+    case _ _:
+      meta = call_eta(ce_bk(ce), ce_fcache(ce), sp, x, ce_frs(ce))
+      em_expr_eta_chk(meta, sp, mty, mat, ks, sc, ce)
+
 def em_expr_ref_app(+x: C.CTerm, mty: Maybe<&2, C.CTerm>, mat: Maybe<&2, IR.Lay>, ks: List<&2, EmK>, sc: Scope, +ce: CEmit) -> EmMach:
   +bk = ce_bk(ce)
   +sp = term_spine(bk, ce_intrs(ce), ce_fcache(ce), x)
-  meta = call_eta(bk, ce_fcache(ce), sp, x, ce_frs(ce))
-  em_expr_eta_chk(meta, sp, mty, mat, ks, sc, ce)
+  em_expr_spin_chk(sp_is_flat_call(sp, ce_flats(ce)), sp_k(sp), sp, x, mty, mat, ks, sc, ce)
 
 def all_ty_b_dummy(w: C.CTerm) -> Maybe<&2, C.CTerm>:
   match w:
@@ -4950,7 +5187,7 @@ def em_body_peeled(x: C.CTerm, mty: Maybe<&2, C.CTerm>, +args: List<&2, Val>, ks
     case C.CEfq{}:
       emit_match_start2(C.CEfq{}, mty, args, ks, sc, ce)
     case C.CLet{lks, +ids, _, +vs, +body}:
-      is_fk = Bool.or(U32.is_ge(C.len_u32(ids), 2), first_v_is_call(vs, ce_bk(ce), ce_intrs(ce), ce_fcache(ce)))
+      is_fk = Bool.or(U32.is_ge(C.len_u32(ids), 2), first_v_is_call(vs, ce_bk(ce), ce_intrs(ce), ce_fcache(ce), ce_flats(ce)))
       em_body_let_kind(is_fk, lks, ids, vs, body, ks, sc, ce)
     case other:
       em_body_default(U32.is_gt(len_vals_go(args, 0), 0), other, mty, args, ks, sc, ce)
@@ -4960,7 +5197,7 @@ def em_body_anf_chk(do_anf: Bool, x: C.CTerm, +mty: Maybe<&2, C.CTerm>, args: Li
     case False{}:
       em_body_peeled(x, mty, args, ks, sc, ce)
     case True{}:
-      +_t = anf(ce_bk(ce), ce_intrs(ce), ce_fcache(ce), x, mty, ce_frs(ce))
+      +_t = anf(ce_bk(ce), ce_intrs(ce), ce_fcache(ce), ce_flats(ce), x, mty, ce_frs(ce))
       +ce1 = ce_set_frs(ce, anf_out_frs(_t))
       +_p = IR.ty_peel(anf_out_tm(_t), mty)
       x2 = peel_tm(_p)
@@ -5028,6 +5265,51 @@ def em_fork_seq_done(is_fork: Bool, +body: C.CTerm, +j_name: List<&2, U32>, +j_f
       ret_l = seg_ret_of(sc_seg(sc_old))
       +_t2 = seg_open(ce1b, sc_old, j_fid, j_name, ret_l, False{}, 0, Nil{}, live, C.str_to_bytes("u"), IR.lay_pack(Nil{}), Con{body, Nil{}})
       EMRun{EmBody{body, None{}, Nil{}}, Con{EKRestoreSeg{sc_old}, ks}, soo_sc(_t2), ce1b}
+
+def mk_spin_o_ws(ks: List<&2, IR.WKind>, +o_nm: String, +j: U32, acc: List<&2, String>) -> List<&2, String>:
+  match ks:
+    case Nil{}:
+      C.rev_strs(acc, Nil{})
+    case Con{IR.KW32{}, rest}:
+      w = C.flatten_rev_chunks(Con{"]", Con{C.u32_show(j), Con{"[", Con{o_nm, Con{"(u32)", Nil{}}}}}}, SNil{})
+      mk_spin_o_ws(rest, o_nm, U32.add(j, 1), Con{w, acc})
+    case Con{_, rest}:
+      w = C.flatten_rev_chunks(Con{"]", Con{C.u32_show(j), Con{"[", Con{o_nm, Nil{}}}}}, SNil{})
+      mk_spin_o_ws(rest, o_nm, U32.add(j, 1), Con{w, acc})
+
+def sc_reg_locals_go(ws: List<&2, String>, lo: C.NameMap<List<&2, U32>>) -> C.NameMap<List<&2, U32>>:
+  match ws:
+    case Nil{}:
+      lo
+    case Con{w, rest}:
+      sc_reg_locals_go(rest, C.nm_set(List<&2, U32>, lo, C.str_to_bytes(w), C.str_to_bytes("o")))
+
+def sc_reg_locals(sc: Scope, ws: List<&2, String>) -> Scope:
+  match sc:
+    case Scope{seg, fr, lo, sp, us, uk, re, dk}:
+      Scope{seg, fr, sc_reg_locals_go(ws, lo), sp, us, uk, re, dk}
+
+def emit_spin_finish(+dk: List<&2, U32>, lays: List<&2, IR.Lay>, vs: List<&2, Val>, kr: List<&2, EmK>, sc: Scope, ce: CEmit) -> EmMach:
+  +_t1 = conv_vals_ws(vs, lays, ce, sc, Nil{})
+  ws = wo_ws(_t1)
+  sc1 = wo_sc(_t1)
+  ce1 = wo_ce(_t1)
+  +_t2 = ce_spin_fid(ce1, dk)
+  +sname = ci_id(_t2)
+  +ce2 = ci_ce(_t2)
+  sc2 = sc_add_ref(sc1, sname)
+  +ret = fi_ret(get_fun_info(ce_bk(ce2), ce_fcache(ce2), dk))
+  +rks = IR.lay_ks(ret)
+  +_t3 = name_local(sc2, C.str_to_bytes("o"))
+  +o_nm = lo_name(_t3)
+  sc3 = lo_sc(_t3)
+  l_decl = C.flatten_rev_chunks(Con{"];", Con{C.u32_show(IR.len_kinds(rks)), Con{"[", Con{o_nm, Con{"Term ", Nil{}}}}}}, SNil{})
+  args_s = join_strs(Con{"e", Con{o_nm, ws}}, ", ")
+  l_if = C.flatten_rev_chunks(Con{") == 0) {", Con{args_s, Con{"(", Con{sname, Con{"if (", Nil{}}}}}}, SNil{})
+  sc4 = sc_push(sc_dec_tab(sc_push(sc_inc_tab(sc_push(sc_push(sc3, l_decl), l_if)), "return 0;")), "}")
+  +o_ws = mk_spin_o_ws(rks, o_nm, 0, Nil{})
+  sc5 = sc_reg_locals(sc4, o_ws)
+  EMRun{EmRetVal{Val{o_ws, ret, False{}}}, kr, sc5, ce2}
 
 def em_step(st: EmSt, ks: List<&2, EmK>, sc: Scope, ce: CEmit) -> EmMach:
   match st:
@@ -5146,6 +5428,8 @@ def em_step(st: EmSt, ks: List<&2, EmK>, sc: Scope, ce: CEmit) -> EmMach:
               EMRun{EmRetVal{Val{Con{res, Nil{}}, wlay, False{}}}, kr, sc, ce}
             case EKCtrAdt{ck, _, lay, is_b}:
               em_ctr_adt_finish2(ck, lay, is_b, vs, kr, sc, ce)
+            case EKSpinCall{dk, lays}:
+              emit_spin_finish(dk, lays, vs, kr, sc, ce)
             case EKTailCall{dk, bang, lays}:
               +_t1 = conv_vals_ws(vs, lays, ce, sc, Nil{})
               sc1 = spare_flush(wo_sc(_t1))
@@ -5289,16 +5573,435 @@ def emit_one_def_got(mt: Maybe<&2, C.CTLD>, ce: CEmit, k: List<&2, U32>) -> CEmi
     case None{}:
       ce
 
-# ---- Graph Closure (live, dev, forky) & Header / Runtime Splicing ----
+def emit_one_spin_body(mv: Maybe<&2, C.CTerm>, dT: C.CTerm, vals: List<&2, Val>, sc1: Scope, ce1: CEmit) -> CEmit:
+  match mv:
+    case Some{body}:
+      em_loop(2000000n, EMRun{EmBody{body, Some{dT}, vals}, Nil{}, sc1, ce1})
+    case None{}:
+      ce1
 
-def emit_all_defs_go(srcs: List<&2, List<&2, U32>>, ce: CEmit) -> CEmit:
-  match srcs:
+def emit_one_spin(ce: CEmit, +k: List<&2, U32>, tld: C.CTLD) -> CEmit:
+  match tld:
+    case C.CDefDecl{_, _, dT, mv, _, _, None{}, _, _}:
+      +ce0 = ce
+      +_fi = get_fun_info(ce_bk(ce0), ce_fcache(ce0), k)
+      live = fi_live(_fi)
+      lays = fi_lays(_fi)
+      +ret = fi_ret(_fi)
+      +_tf = ce_spin_fid(ce0, k)
+      +sname = ci_id(_tf)
+      ce1 = ci_ce(_tf)
+      sc0 : Scope = Scope{seg_new_kind(sname, k, ret, Nil{}, Nil{}, False{}, 0, Nil{}, SKNative{}), C.nm_emp(U32), C.nm_emp(List<&2, U32>), Nil{}, C.ITEmp{}, Nil{}, Nil{}, k}
+      +_tp = open_def_params2(lays, live, sc0, Nil{}, Nil{}, Nil{})
+      +ps = fco_ps(_tp)
+      real_seg = seg_new_kind(sname, k, ret, ps, fco_ks(_tp), False{}, 0, Nil{}, SKNative{})
+      sc1 = sc_set_seg(fco_sc(_tp), real_seg)
+      emit_one_spin_body(mv, dT, fco_vals(_tp), sc1, ce1)
+    case _:
+      ce
+
+def emit_one_spin_got(mt: Maybe<&2, C.CTLD>, ce: CEmit, k: List<&2, U32>) -> CEmit:
+  match mt:
+    case Some{tld}:
+      emit_one_spin(ce, k, tld)
+    case None{}:
+      ce
+
+type DrainSt is Data:
+  DRRun{ce: CEmit, wq: WorkQ}
+  DRDone{ce: CEmit}
+
+def drain_workq_step(+ce0: CEmit, wq: WorkQ) -> DrainSt:
+  match wq:
+    case WorkQ{ws, Con{+k, wqr}, ss, sq}:
+      ce1 = ce_set_wq(ce0, WorkQ{ws, wqr, ss, sq})
+      +ce2 = emit_one_def_got(C.nm_get(C.CTLD, IR.bk_tlds(ce_bk(ce0)), k), ce1, k)
+      DRRun{ce2, ce_wq(ce2)}
+    case WorkQ{ws, Nil{}, ss, Con{+k, sqr}}:
+      ce1 = ce_set_wq(ce0, WorkQ{ws, Nil{}, ss, sqr})
+      +ce2 = emit_one_spin_got(C.nm_get(C.CTLD, IR.bk_tlds(ce_bk(ce0)), k), ce1, k)
+      DRRun{ce2, ce_wq(ce2)}
+    case WorkQ{_, Nil{}, _, Nil{}}:
+      DRDone{ce0}
+
+def drain_workq_go(fuel: Nat, st: DrainSt) -> CEmit:
+  match fuel st:
+    case _ DRDone{ce}:
+      ce
+    case 0n DRRun{ce, _}:
+      ce
+    case 1n+f DRRun{ce0, wq}:
+      drain_workq_go(f, drain_workq_step(ce0, wq))
+
+def drain_workq_loop(fuel: Nat, +ce: CEmit) -> CEmit:
+  drain_workq_go(fuel, DRRun{ce, ce_wq(ce)})
+
+def queue_wl_list(xs: List<&2, List<&2, U32>>, ce: CEmit) -> CEmit:
+  match xs:
     case Nil{}:
       ce
+    case Con{k, rest}:
+      queue_wl_list(rest, ci_ce(ce_fid(ce, k)))
+
+# ---- OptInfo Pre-Pass: Flat Functions, Forky Defs, Exact Hot ADTs ----
+
+type OptScanOut is Data:
+  OptScanOut{
+    ok_flat: Bool,
+    has_fork: Bool,
+    deps: List<&2, List<&2, U32>>,
+    dup_tys: List<&2, C.CTerm>,
+    open_dup: Bool
+  }
+
+type OSSt is Data:
+  OSTerm{t: C.CTerm, tail: Bool, seen: C.IntTrie<Unit>, added: List<&2, U32>}
+  OSList{xs: List<&2, C.CTerm>, seen: C.IntTrie<Unit>, added: List<&2, U32>}
+  OSRet{seen: C.IntTrie<Unit>, added: List<&2, U32>}
+
+type OSK is Data:
+  OKList{rest: List<&2, C.CTerm>}
+  OKMatM{m: C.CTerm, base_seen: C.IntTrie<Unit>, base_added: List<&2, U32>, tail: Bool}
+  OKMatJoin{added_h: List<&2, U32>}
+  OKLetBody{body: C.CTerm, tail: Bool}
+
+type OSMach is Data:
+  OSRun{st: OSSt, ks: List<&2, OSK>, ok: Bool, fk: Bool, deps: List<&2, List<&2, U32>>, dtys: List<&2, C.CTerm>, od: Bool}
+  OSDone{out: OptScanOut}
+
+def it_set_all_u32(ids: List<&2, U32>, t: C.IntTrie<Unit>) -> C.IntTrie<Unit>:
+  match ids:
+    case Nil{}:
+      t
+    case Con{i, rest}:
+      it_set_all_u32(rest, C.it_set(Unit, t, i, Unit{}))
+
+def os_var_dup(is_dup: Bool, +i: U32, mty: Maybe<&2, C.CTerm>, seen: C.IntTrie<Unit>, added: List<&2, U32>, ks: List<&2, OSK>, ok: Bool, fk: Bool, deps: List<&2, List<&2, U32>>, dtys: List<&2, C.CTerm>, od: Bool) -> OSMach:
+  match is_dup mty:
+    case False{} _:
+      OSRun{OSRet{C.it_set(Unit, seen, i, Unit{}), Con{i, added}}, ks, ok, fk, deps, dtys, od}
+    case True{} Some{T}:
+      OSRun{OSRet{seen, added}, ks, ok, fk, deps, Con{T, dtys}, od}
+    case True{} None{}:
+      OSRun{OSRet{seen, added}, ks, ok, fk, deps, dtys, True{}}
+
+def os_is_arr_hot_op(+rk: List<&2, U32>) -> Bool:
+  Bool.or(
+    Bool.or(C.u32_list_eq(rk, C.str_to_bytes("Array.new")), C.u32_list_eq(rk, C.str_to_bytes("Array.get"))),
+    Bool.or(C.u32_list_eq(rk, C.str_to_bytes("Array.get_unchecked")), C.u32_list_eq(rk, C.str_to_bytes("Array.clone")))
+  )
+
+def os_push_arr_hot(is_arr: Bool, all: List<&2, C.CTerm>, dtys: List<&2, C.CTerm>) -> List<&2, C.CTerm>:
+  match is_arr all:
+    case True{} Con{el_ty, _}:
+      Con{el_ty, dtys}
+    case _ _:
+      dtys
+
+def os_arr_hot_t(t: C.CTerm, all: List<&2, C.CTerm>, dtys: List<&2, C.CTerm>) -> List<&2, C.CTerm>:
+  match t:
+    case C.CRef{rk, _}:
+      os_push_arr_hot(os_is_arr_hot_op(rk), all, dtys)
+    case _:
+      dtys
+
+def push_nm_if(keep: Bool, nm: List<&2, U32>, acc: List<&2, List<&2, U32>>) -> List<&2, List<&2, U32>>:
+  match keep:
+    case True{}:
+      Con{nm, acc}
+    case False{}:
+      acc
+
+def os_call_update(mk: Maybe<&2, List<&2, U32>>, +bang: Bool, +tail: Bool, +def_k: List<&2, U32>, ok: Bool, fk: Bool, deps: List<&2, List<&2, U32>>) -> OptScanOut:
+  match mk:
+    case None{}:
+      OptScanOut{ok, fk, deps, Nil{}, False{}}
+    case Some{+ck}:
+      +is_self = C.u32_list_eq(ck, def_k)
+      ok2 = Bool.and(ok, Bool.and(Bool.not(bang), Bool.or(Bool.not(is_self), tail)))
+      fk2 = Bool.or(fk, bang)
+      deps2 = push_nm_if(Bool.not(is_self), ck, deps)
+      OptScanOut{ok2, fk2, deps2, Nil{}, False{}}
+
+def os_opt_ok(o: OptScanOut) -> Bool:
+  match o:
+    case OptScanOut{ok, _, _, _, _}:
+      ok
+
+def os_opt_fk(o: OptScanOut) -> Bool:
+  match o:
+    case OptScanOut{_, fk, _, _, _}:
+      fk
+
+def os_opt_deps(o: OptScanOut) -> List<&2, List<&2, U32>>:
+  match o:
+    case OptScanOut{_, _, ds, _, _}:
+      ds
+
+def os_app_kids(is_ref: Bool, h: C.CTerm, args: List<&2, C.CTerm>) -> List<&2, C.CTerm>:
+  match is_ref:
+    case True{}:
+      args
+    case False{}:
+      Con{h, args}
+
+def os_ctr_const(is_c: Bool, bk: C.CBook, ck: List<&2, U32>, xs: List<&2, C.CTerm>, seen: C.IntTrie<Unit>, added: List<&2, U32>, ks: List<&2, OSK>, ok: Bool, fk: Bool, deps: List<&2, List<&2, U32>>, dtys: List<&2, C.CTerm>, od: Bool) -> OSMach:
+  match is_c:
+    case True{}:
+      OSRun{OSRet{seen, added}, ks, ok, fk, deps, dtys, od}
+    case False{}:
+      OSRun{OSList{IR.ctr_flds(bk, ck, xs), seen, added}, ks, ok, fk, deps, dtys, od}
+
+def os_step(+bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, +def_k: List<&2, U32>, st: OSSt, ks: List<&2, OSK>, ok: Bool, fk: Bool, deps: List<&2, List<&2, U32>>, dtys: List<&2, C.CTerm>, od: Bool) -> OSMach:
+  match st:
+    case OSTerm{t, +tail, +seen, added}:
+      match t:
+        case C.CAnn{C.CVar{_, +i, False{}, None{}}, T}:
+          os_var_dup(C.maybe_is_some(Unit, C.it_get(Unit, seen, i)), i, Some{T}, seen, added, ks, ok, fk, deps, dtys, od)
+        case C.CAnn{x, _}:
+          OSRun{OSTerm{x, tail, seen, added}, ks, ok, fk, deps, dtys, od}
+        case C.CRwt{_, _, f}:
+          OSRun{OSTerm{f, tail, seen, added}, ks, ok, fk, deps, dtys, od}
+        case C.CVar{_, +i, False{}, None{}}:
+          os_var_dup(C.maybe_is_some(Unit, C.it_get(Unit, seen, i)), i, None{}, seen, added, ks, ok, fk, deps, dtys, od)
+        case C.CVar{_, _, _, Some{rv}}:
+          OSRun{OSTerm{rv, tail, seen, added}, ks, ok, fk, deps, dtys, od}
+        case C.CLam{_, _, _, body}:
+          OSRun{OSTerm{body, tail, seen, added}, ks, ok, fk, deps, dtys, od}
+        case C.CMat{_, h, m}:
+          OSRun{OSTerm{h, tail, seen, Nil{}}, Con{OKMatM{m, seen, added, tail}, ks}, ok, fk, deps, dtys, od}
+        case C.CLet{_, ids, _, vs, body}:
+          +is_par = U32.is_ge(C.len_u32(ids), 2)
+          ok2 = Bool.and(ok, Bool.not(is_par))
+          fk2 = Bool.or(fk, is_par)
+          OSRun{OSList{vs, seen, added}, Con{OKLetBody{body, tail}, ks}, ok2, fk2, deps, dtys, od}
+        case C.CCtr{+ck, +xs}:
+          os_ctr_const(IR.term_const(C.CCtr{ck, xs}), bk, ck, xs, seen, added, ks, ok, fk, deps, dtys, od)
+        case C.CRef{rk, off}:
+          +sp = term_spine(bk, intrs, fcache, C.CRef{rk, off})
+          +_cu = os_call_update(sp_k(sp), sp_bang(sp), tail, def_k, ok, fk, deps)
+          OSRun{OSRet{seen, added}, ks, os_opt_ok(_cu), os_opt_fk(_cu), os_opt_deps(_cu), dtys, od}
+        case C.CApp{f, x}:
+          +sp = term_spine(bk, intrs, fcache, C.CApp{f, x})
+          +_cu = os_call_update(sp_k(sp), sp_bang(sp), tail, def_k, ok, fk, deps)
+          dtys2 = os_arr_hot_t(sp_t(sp), sp_all(sp), dtys)
+          kids = os_app_kids(sp_is_ref(sp_t(sp)), sp_h(sp), sp_args(sp))
+          OSRun{OSList{kids, seen, added}, ks, os_opt_ok(_cu), os_opt_fk(_cu), os_opt_deps(_cu), dtys2, od}
+        case _:
+          OSRun{OSRet{seen, added}, ks, ok, fk, deps, dtys, od}
+    case OSList{xs, seen, added}:
+      match xs:
+        case Nil{}:
+          OSRun{OSRet{seen, added}, ks, ok, fk, deps, dtys, od}
+        case Con{x, rest}:
+          OSRun{OSTerm{x, False{}, seen, added}, Con{OKList{rest}, ks}, ok, fk, deps, dtys, od}
+    case OSRet{seen, added}:
+      match ks:
+        case Nil{}:
+          OSDone{OptScanOut{ok, fk, deps, dtys, od}}
+        case Con{k, kr}:
+          match k:
+            case OKList{rest}:
+              OSRun{OSList{rest, seen, added}, kr, ok, fk, deps, dtys, od}
+            case OKLetBody{body, tail}:
+              OSRun{OSTerm{body, tail, seen, added}, kr, ok, fk, deps, dtys, od}
+            case OKMatM{m, base_seen, base_added, tail}:
+              OSRun{OSTerm{m, tail, base_seen, base_added}, Con{OKMatJoin{added}, kr}, ok, fk, deps, dtys, od}
+            case OKMatJoin{+added_h}:
+              OSRun{OSRet{it_set_all_u32(added_h, seen), C.rev_u32(added_h, added)}, kr, ok, fk, deps, dtys, od}
+
+def os_loop(fuel: Nat, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, +def_k: List<&2, U32>, mach: OSMach) -> OptScanOut:
+  match fuel mach:
+    case _ OSDone{o}:
+      o
+    case 0n OSRun{_, _, _, fk, deps, dtys, _}:
+      OptScanOut{False{}, fk, deps, dtys, True{}}
+    case 1n+f OSRun{st, ks, ok, fk, deps, dtys, od}:
+      os_loop(f, bk, intrs, fcache, def_k, os_step(bk, intrs, fcache, def_k, st, ks, ok, fk, deps, dtys, od))
+
+type FlatCand is Data:
+  FlatCand{k: List<&2, U32>, deps: List<&2, List<&2, U32>>}
+
+type ScanAllAcc is Data:
+  ScanAllAcc{
+    cands: List<&2, FlatCand>,
+    fork_seeds: List<&2, List<&2, U32>>,
+    rev_edges: List<&2, Edge>,
+    dup_tys: List<&2, C.CTerm>,
+    open_dup: Bool
+  }
+
+def push_rev_deps(deps: List<&2, List<&2, U32>>, +src: List<&2, U32>, acc: List<&2, Edge>) -> List<&2, Edge>:
+  match deps:
+    case Nil{}:
+      acc
+    case Con{d, rest}:
+      push_rev_deps(rest, src, Con{Edge{d, src}, acc})
+
+def push_cand_if(ok: Bool, k: List<&2, U32>, deps: List<&2, List<&2, U32>>, cands: List<&2, FlatCand>) -> List<&2, FlatCand>:
+  match ok:
+    case True{}:
+      Con{FlatCand{k, deps}, cands}
+    case False{}:
+      cands
+
+def scan_def_merge(out: OptScanOut, +k: List<&2, U32>, acc: ScanAllAcc) -> ScanAllAcc:
+  match out acc:
+    case OptScanOut{ok, fk, +deps, dtys, od} ScanAllAcc{cands, fseeds, redges, all_dtys, all_od}:
+      cands2 = push_cand_if(ok, k, deps, cands)
+      fseeds2 = push_nm_if(fk, k, fseeds)
+      redges2 = push_rev_deps(deps, k, redges)
+      ScanAllAcc{cands2, fseeds2, redges2, C.app_cterms(dtys, all_dtys), Bool.or(all_od, od)}
+
+def scan_one_tld(mt: Maybe<&2, C.CTLD>, bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, +k: List<&2, U32>, acc: ScanAllAcc) -> ScanAllAcc:
+  match mt:
+    case Some{C.CDefDecl{_, _, _, Some{body}, _, _, None{}, _, _}}:
+      out = os_loop(500000n, bk, intrs, fcache, k, OSRun{OSTerm{body, True{}, C.ITEmp{}, Nil{}}, Nil{}, True{}, False{}, Nil{}, Nil{}, False{}})
+      scan_def_merge(out, k, acc)
+    case _:
+      acc
+
+def scan_all_defs(srcs: List<&2, List<&2, U32>>, +bk: C.CBook, +intrs: C.NameMap<IR.IntrC>, +fcache: C.NameMap<IR.FunInfo>, acc: ScanAllAcc) -> ScanAllAcc:
+  match srcs:
+    case Nil{}:
+      acc
     case Con{+k, rest}:
-      +ce0 = ce
-      ce1 = emit_one_def_got(C.nm_get(C.CTLD, IR.bk_tlds(ce_bk(ce0)), k), ce0, k)
-      emit_all_defs_go(rest, ce1)
+      acc2 = scan_one_tld(C.nm_get(C.CTLD, IR.bk_tlds(bk), k), bk, intrs, fcache, k, acc)
+      scan_all_defs(rest, bk, intrs, fcache, acc2)
+
+def all_in_set_step(rest: List<&2, List<&2, U32>>, hit: Bool, +s: C.NameMap<Unit>) -> Bool:
+  match rest hit:
+    case _ False{}:
+      False{}
+    case Nil{} True{}:
+      True{}
+    case Con{d2, r2} True{}:
+      all_in_set_step(r2, C.nm_has(Unit, s, d2), s)
+
+def all_in_set(ds: List<&2, List<&2, U32>>, +s: C.NameMap<Unit>) -> Bool:
+  match ds:
+    case Nil{}:
+      True{}
+    case Con{d, rest}:
+      all_in_set_step(rest, C.nm_has(Unit, s, d), s)
+
+type FlatPassOut is Data:
+  FlatPassOut{flats: C.NameMap<Unit>, rem: List<&2, FlatCand>, changed: Bool}
+
+def flat_pass_one(ready: Bool, k: List<&2, U32>, deps: List<&2, List<&2, U32>>, flats: C.NameMap<Unit>, rem: List<&2, FlatCand>, changed: Bool) -> FlatPassOut:
+  match ready:
+    case True{}:
+      FlatPassOut{C.nm_set(Unit, flats, k, Unit{}), rem, True{}}
+    case False{}:
+      FlatPassOut{flats, Con{FlatCand{k, deps}, rem}, changed}
+
+def flat_pass_step(rest: List<&2, FlatCand>, fp: FlatPassOut) -> FlatPassOut:
+  match rest fp:
+    case Nil{} _:
+      fp
+    case Con{FlatCand{k, +deps}, more} FlatPassOut{+fl0, rem, changed}:
+      flat_pass_step(more, flat_pass_one(all_in_set(deps, fl0), k, deps, fl0, rem, changed))
+
+def flat_pass_go(cs: List<&2, FlatCand>, flats: C.NameMap<Unit>, rem: List<&2, FlatCand>, changed: Bool) -> FlatPassOut:
+  flat_pass_step(cs, FlatPassOut{flats, rem, changed})
+
+def flat_fix_go(fuel: Nat, st: FlatPassOut) -> C.NameMap<Unit>:
+  match fuel st:
+    case _ FlatPassOut{fl, _, False{}}:
+      fl
+    case 0n FlatPassOut{fl, _, True{}}:
+      fl
+    case 1n+f FlatPassOut{fl, rem, True{}}:
+      flat_fix_go(f, flat_pass_go(rem, fl, Nil{}, False{}))
+
+def flat_fix_loop(fuel: Nat, cands: List<&2, FlatCand>, flats: C.NameMap<Unit>) -> C.NameMap<Unit>:
+  flat_fix_go(fuel, FlatPassOut{flats, cands, True{}})
+
+type HotExpOut is Data:
+  HotExpOut{any_open: Bool, hot_adts: C.NameMap<Unit>}
+
+type HotStepSt is Data:
+  HSCont{q: List<&2, C.CTerm>, hot: C.NameMap<Unit>}
+  HSDone{out: HotExpOut}
+
+def collect_adt_ctr_flds(cs: List<&2, C.CCtrInfo>, +bk: C.CBook, +xs: List<&2, C.CTerm>, acc: List<&2, C.CTerm>) -> List<&2, C.CTerm>:
+  match cs:
+    case Nil{}:
+      acc
+    case Con{c, rest}:
+      flds = IR.ctr_doms(bk, c, Some{xs}, 900000)
+      collect_adt_ctr_flds(rest, bk, xs, C.app_cterms(flds, acc))
+
+def hot_expand_adt_tld(mt: Maybe<&2, C.CTLD>, bk: C.CBook, xs: List<&2, C.CTerm>, rest: List<&2, C.CTerm>) -> List<&2, C.CTerm>:
+  match mt:
+    case Some{C.CADTDecl{_, _, _, ctrs, _}}:
+      collect_adt_ctr_flds(ctrs, bk, xs, rest)
+    case _:
+      rest
+
+def hot_expand_adt_seen(seen: Bool, bk: C.CBook, +k: List<&2, U32>, +xs: List<&2, C.CTerm>, rest: List<&2, C.CTerm>, hot: C.NameMap<Unit>) -> HotStepSt:
+  match seen:
+    case True{}:
+      HSCont{C.app_cterms(xs, rest), hot}
+    case False{}:
+      +bk2 = bk
+      hot2 = C.nm_set(Unit, hot, k, Unit{})
+      q2 = hot_expand_adt_tld(C.nm_get(C.CTLD, IR.bk_tlds(bk2), k), bk2, xs, C.app_cterms(xs, rest))
+      HSCont{q2, hot2}
+
+def hot_expand_adt_word(is_w: Bool, bk: C.CBook, +k: List<&2, U32>, xs: List<&2, C.CTerm>, rest: List<&2, C.CTerm>, +hot: C.NameMap<Unit>) -> HotStepSt:
+  match is_w:
+    case True{}:
+      HSCont{rest, hot}
+    case False{}:
+      hot_expand_adt_seen(C.nm_has(Unit, hot, k), bk, k, xs, rest, hot)
+
+def hot_expand_wnf(w: C.CTerm, bk: C.CBook, rest: List<&2, C.CTerm>, hot: C.NameMap<Unit>) -> HotStepSt:
+  match w:
+    case C.CADT{+k, xs, _}:
+      is_w = C.maybe_is_some(IR.Lay, IR.is_word_adt(k))
+      hot_expand_adt_word(is_w, bk, k, xs, rest, hot)
+    case C.CLam{_, i, _, body}:
+      b2 = IR.sub_tm(IR.term_subst_one(body, i, IR.dummy_term(), 901000))
+      HSCont{Con{b2, rest}, hot}
+    case C.CRwt{_, _, g}:
+      HSCont{Con{g, rest}, hot}
+    case C.CAll{_, _, _, _, _}:
+      HSDone{HotExpOut{True{}, hot}}
+    case C.CVar{_, _, _, _}:
+      HSDone{HotExpOut{True{}, hot}}
+    case C.CApp{_, _}:
+      HSDone{HotExpOut{True{}, hot}}
+    case C.CMat{_, _, _}:
+      HSDone{HotExpOut{True{}, hot}}
+    case _:
+      HSCont{rest, hot}
+
+def hot_expand_go(fuel: Nat, +bk: C.CBook, st: HotStepSt) -> HotExpOut:
+  match fuel st:
+    case _ HSDone{o}:
+      o
+    case _ HSCont{Nil{}, hot}:
+      HotExpOut{False{}, hot}
+    case 0n HSCont{_, hot}:
+      HotExpOut{True{}, hot}
+    case 1n+f HSCont{Con{ty, rest}, hot}:
+      w = IR.sub_tm(IR.term_wnf(bk, ty, False{}, 900000))
+      hot_expand_go(f, bk, hot_expand_wnf(w, bk, rest, hot))
+
+def is_nil_names(xs: List<&2, List<&2, U32>>) -> Bool:
+  match xs:
+    case Nil{}:
+      True{}
+    case _:
+      False{}
+
+def opt_build_hot(open_dup: Bool, bk: C.CBook, dup_tys: List<&2, C.CTerm>) -> HotExpOut:
+  match open_dup:
+    case True{}:
+      HotExpOut{True{}, C.nm_emp(Unit)}
+    case False{}:
+      hot_expand_go(200000n, bk, HSCont{dup_tys, C.nm_emp(Unit)})
 
 def nm_get_names_got(mo: Maybe<&2, List<&2, List<&2, U32>>>) -> List<&2, List<&2, U32>>:
   match mo:
@@ -5361,6 +6064,29 @@ def graph_close(seeds: List<&2, List<&2, U32>>, es: List<&2, Edge>) -> C.NameMap
   +_t = gc_push_list(seeds, C.nm_emp(Unit), Nil{})
   gc_loop(200000n, gco_q(_t), gco_set(_t), adj)
 
+def opt_build_forkys(has_any: Bool, fseeds: List<&2, List<&2, U32>>, redges: List<&2, Edge>) -> C.NameMap<Unit>:
+  match has_any:
+    case False{}:
+      C.nm_emp(Unit)
+    case True{}:
+      graph_close(Con{C.str_to_bytes("Clo~apply"), fseeds}, redges)
+
+def opt_finish(flats: C.NameMap<Unit>, forkys: C.NameMap<Unit>, has_any_fork: Bool, ho: HotExpOut) -> OptInfo:
+  match ho:
+    case HotExpOut{any_open, hot_adts}:
+      OptInfo{flats, forkys, has_any_fork, any_open, hot_adts}
+
+def build_opt_from_scan(sa: ScanAllAcc, bk: C.CBook, bang_cnt: U32) -> OptInfo:
+  match sa:
+    case ScanAllAcc{cands, +fseeds, redges, dup_tys, open_dup}:
+      flats = flat_fix_loop(128n, cands, C.nm_emp(Unit))
+      +has_any_fork = Bool.or(U32.is_gt(bang_cnt, 0), Bool.not(is_nil_names(fseeds)))
+      forkys = opt_build_forkys(has_any_fork, fseeds, redges)
+      opt_finish(flats, forkys, has_any_fork, opt_build_hot(open_dup, bk, dup_tys))
+
+def build_opt_info(srcs: List<&2, List<&2, U32>>, +bk: C.CBook, intrs: C.NameMap<IR.IntrC>, fcache: C.NameMap<IR.FunInfo>, bang_cnt: U32) -> OptInfo:
+  build_opt_from_scan(scan_all_defs(srcs, bk, intrs, fcache, ScanAllAcc{Nil{}, Nil{}, Nil{}, Nil{}, False{}}), bk, bang_cnt)
+
 def seg_refs_fwd(refs: List<&2, String>, +src_fid: List<&2, U32>, acc: List<&2, Edge>) -> List<&2, Edge>:
   match refs:
     case Nil{}:
@@ -5379,14 +6105,14 @@ def all_seg_edges_fwd(segs: List<&2, Seg>, acc: List<&2, Edge>) -> List<&2, Edge
   match segs:
     case Nil{}:
       acc
-    case Con{Seg{fid, _, _, _, _, _, _, _, _, refs, _, _, _}, rest}:
+    case Con{Seg{fid, _, _, _, _, _, _, _, _, refs, _, _, _, _}, rest}:
       all_seg_edges_fwd(rest, seg_refs_fwd(refs, C.str_to_bytes(fid), acc))
 
 def all_seg_edges_rev(segs: List<&2, Seg>, acc: List<&2, Edge>) -> List<&2, Edge>:
   match segs:
     case Nil{}:
       acc
-    case Con{Seg{fid, _, _, _, _, _, _, _, _, refs, _, _, _}, rest}:
+    case Con{Seg{fid, _, _, _, _, _, _, _, _, refs, _, _, _, _}, rest}:
       all_seg_edges_rev(rest, seg_refs_rev(refs, C.str_to_bytes(fid), acc))
 
 def clo_fork_edges(clos: List<&2, String>, +clo_apply_fid: List<&2, U32>, acc: List<&2, Edge>) -> List<&2, Edge>:
@@ -5414,16 +6140,34 @@ def filter_live_segs(segs: List<&2, Seg>, +live: C.NameMap<Unit>, acc: List<&2, 
   match segs:
     case Nil{}:
       rev_segs(acc, Nil{})
-    case Con{Seg{+fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk}, rest}:
+    case Con{Seg{+fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk, kd}, rest}:
       keep = C.nm_has(Unit, live, C.str_to_bytes(fid))
-      s : Seg = Seg{fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk}
+      s : Seg = Seg{fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk, kd}
       filter_live_segs(rest, live, push_seg_if(keep, s, acc))
+
+def filter_wl_segs(segs: List<&2, Seg>, acc: List<&2, Seg>) -> List<&2, Seg>:
+  match segs:
+    case Nil{}:
+      rev_segs(acc, Nil{})
+    case Con{Seg{fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk, SKNative{}}, rest}:
+      filter_wl_segs(rest, acc)
+    case Con{s, rest}:
+      filter_wl_segs(rest, Con{s, acc})
+
+def filter_spin_segs(segs: List<&2, Seg>, acc: List<&2, Seg>) -> List<&2, Seg>:
+  match segs:
+    case Nil{}:
+      rev_segs(acc, Nil{})
+    case Con{Seg{fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk, SKNative{}}, rest}:
+      filter_spin_segs(rest, Con{Seg{fid, dk, r, l, p, k, hf, fp, fa, rf, t, sp, fk, SKNative{}}, acc})
+    case Con{_, rest}:
+      filter_spin_segs(rest, acc)
 
 def forky_seeds(segs: List<&2, Seg>, acc: List<&2, List<&2, U32>>) -> List<&2, List<&2, U32>>:
   match segs:
     case Nil{}:
       acc
-    case Con{Seg{fid, _, _, _, _, _, _, _, _, _, _, _, True{}}, rest}:
+    case Con{Seg{fid, _, _, _, _, _, _, _, _, _, _, _, True{}, _}, rest}:
       forky_seeds(rest, Con{C.str_to_bytes(fid), acc})
     case Con{_, rest}:
       forky_seeds(rest, acc)
@@ -5477,7 +6221,7 @@ def collect_adt_cids(cs: List<&2, C.CCtrInfo>, +fam: List<&2, U32>, ce: CEmit, a
       +ce2 = cl_ce(_t2)
       n = IR.len_kinds(IR.lay_ks(node))
       sp = IR.lay_spine(ce_bk(ce2), C.CCtrInfo{ck, cn, cT, cf}, fam, node)
-      hot = Bool.not(C.u32_list_eq(fam, C.str_to_bytes("IO.OP")))
+      hot = Bool.and(adt_is_hot(ce_opt(ce2), fam), IR.lay_has_box(node))
       collect_adt_cids(rest, fam, ce2, Con{CidEntry{mac, cid_ar_enc(n), hot, sp}, acc})
 
 def collect_src_cids_tld(mt: Maybe<&2, C.CTLD>, k: List<&2, U32>, ce: CEmit, acc: List<&2, CidEntry>) -> CidColOut:
@@ -5536,21 +6280,21 @@ def segs_fids_list(segs: List<&2, Seg>, acc: List<&2, String>) -> List<&2, Strin
   match segs:
     case Nil{}:
       C.rev_strs(acc, Nil{})
-    case Con{Seg{fid, _, _, _, _, _, _, _, _, _, _, _, _}, rest}:
+    case Con{Seg{fid, _, _, _, _, _, _, _, _, _, _, _, _, _}, rest}:
       segs_fids_list(rest, Con{fid, acc})
 
 def max_resw_go(segs: List<&2, Seg>, acc: U32) -> U32:
   match segs:
     case Nil{}:
       acc
-    case Con{Seg{_, _, ret, _, _, _, _, _, _, _, _, _, _}, rest}:
+    case Con{Seg{_, _, ret, _, _, _, _, _, _, _, _, _, _, _}, rest}:
       max_resw_go(rest, IR.u32_max(acc, IR.len_kinds(IR.lay_ks(ret))))
 
 def max_regn_go(segs: List<&2, Seg>, acc: U32) -> U32:
   match segs:
     case Nil{}:
       acc
-    case Con{Seg{_, _, _, _, ps, _, False{}, _, _, _, _, _, _}, rest}:
+    case Con{Seg{_, _, _, _, ps, _, False{}, _, _, _, _, _, _, _}, rest}:
       max_regn_go(rest, IR.u32_max(acc, len_strs(ps)))
     case Con{_, rest}:
       max_regn_go(rest, acc)
@@ -5566,7 +6310,7 @@ def emit_fid_t_items(segs: List<&2, Seg>, +bangs: C.NameMap<Unit>, +forky: C.Nam
   match segs:
     case Nil{}:
       C.rev_strs(acc, Nil{})
-    case Con{Seg{fid, dk, _, _, ps, _, hf, _, fa, _, _, _, _}, rest}:
+    case Con{Seg{fid, dk, _, _, ps, _, hf, _, fa, _, _, _, _, _}, rest}:
       +ar = len_strs(ps)
       rw = IR.pick_u32(hf, U32.sub(ar, len_fas_go(fa, 0)), 0)
       b_bit = C.bool_bit(C.nm_has(Unit, bangs, dk))
@@ -5702,7 +6446,7 @@ def emit_seg_wrap(is_dev: Bool, ls: List<&2, String>) -> String:
       join_strs(Con{"#if !DEVICE", app_strs(ls, Con{"#endif", Nil{}})}, "\n")
 
 def emit_seg_text2(seg: Seg, +dev: C.NameMap<Unit>) -> String:
-  Seg{+fid, _, _, lines_rev, ps, ks, _, +fp, +fa, _, _, spin, _} = seg
+  Seg{+fid, _, _, lines_rev, ps, ks, _, +fp, +fa, _, _, spin, _, _} = seg
   pop_ls = emit_pop_if(U32.is_gt(fp, 0), fp)
   take_ls = emit_seg_take_params2(ps, ks, fa, 0, len_fas_go(fa, 0), Nil{})
   body_ls = indent_lines_4(C.rev_strs(lines_rev, Nil{}), Nil{})
@@ -5710,6 +6454,64 @@ def emit_seg_text2(seg: Seg, +dev: C.NameMap<Unit>) -> String:
   hdr = C.flatten_rev_chunks(Con{")", Con{fid, Con{"  WL_CASE(", Nil{}}}}, SNil{})
   all_ls : List<&2, String> = Con{hdr, app_strs(pop_ls, app_strs(take_ls, Con{"    WL_OPEN", app_strs(mid_ls, Con{"  }}", Nil{}})}))}
   emit_seg_wrap(C.nm_has(Unit, dev, C.str_to_bytes(fid)), all_ls)
+
+def spin_param_list(ks: List<&2, IR.WKind>, +i: U32, acc: List<&2, String>) -> List<&2, String>:
+  match ks:
+    case Nil{}:
+      C.rev_strs(acc, Nil{})
+    case Con{kd, rest}:
+      s = C.flatten_rev_chunks(Con{C.u32_show(i), Con{" r", Con{IR.kind_c(kd), Con{", ", Nil{}}}}}, SNil{})
+      spin_param_list(rest, U32.add(i, 1), Con{s, acc})
+
+def spin_qual(is_small: Bool) -> String:
+  match is_small:
+    case True{}:
+      "INLINE"
+    case False{}:
+      "FAR"
+
+def spin_head_of(fid: String, ks: List<&2, IR.WKind>, nlines: U32) -> String:
+  q = spin_qual(U32.is_le(nlines, 160))
+  ps_s = C.flatten_rev_chunks(C.rev_strs(spin_param_list(ks, 0, Nil{}), Nil{}), SNil{})
+  C.flatten_rev_chunks(Con{")", Con{ps_s, Con{"(Env e, THR Term* o", Con{fid, Con{" Term ", Con{q, Nil{}}}}}}}, SNil{})
+
+def emit_spin_take(ps: List<&2, String>, ks: List<&2, IR.WKind>, +i: U32, acc: List<&2, String>) -> List<&2, String>:
+  match ps ks:
+    case Con{p, pr} Con{kd, kr}:
+      line = C.flatten_rev_chunks(Con{";", Con{C.u32_show(i), Con{" = r", Con{p, Con{" ", Con{IR.kind_c(kd), Con{"  ", Nil{}}}}}}}}, SNil{})
+      emit_spin_take(pr, kr, U32.add(i, 1), Con{line, acc})
+    case _ _:
+      C.rev_strs(acc, Nil{})
+
+def emit_spin_body_wrap(spin: Bool, body_ls: List<&2, String>) -> List<&2, String>:
+  match spin:
+    case True{}:
+      Con{"  WL_SPIN", app_strs(body_ls, Con{"  break;", Con{"  }", Con{"  return 1;", Con{"}", Nil{}}}}})}
+    case False{}:
+      app_strs(body_ls, Con{"  return 1;", Con{"}", Nil{}}})
+
+def emit_spin_protos(segs: List<&2, Seg>, acc: List<&2, String>) -> List<&2, String>:
+  match segs:
+    case Nil{}:
+      C.rev_strs(acc, Nil{})
+    case Con{Seg{fid, _, _, lines_rev, _, ks, _, _, _, _, _, _, _, _}, rest}:
+      proto = IR.str_app(spin_head_of(fid, ks, len_strs(lines_rev)), ";")
+      emit_spin_protos(rest, Con{proto, acc})
+
+def emit_spin_def_text(seg: Seg) -> String:
+  Seg{fid, _, _, +lines_rev, ps, +ks, _, _, _, _, _, spin, _, _} = seg
+  hdr = IR.str_app(spin_head_of(fid, ks, len_strs(lines_rev)), " {")
+  take_ls = emit_spin_take(ps, ks, 0, Nil{})
+  body_ls = indent_lines_4(C.rev_strs(lines_rev, Nil{}), Nil{})
+  mid_ls = emit_spin_body_wrap(spin, body_ls)
+  join_strs(Con{hdr, app_strs(take_ls, mid_ls)}, "\n")
+
+def emit_all_spin_defs(segs: List<&2, Seg>, acc: List<&2, String>) -> List<&2, String>:
+  match segs:
+    case Nil{}:
+      C.rev_strs(acc, Nil{})
+    case Con{s, rest}:
+      emit_all_spin_defs(rest, Con{emit_spin_def_text(s), acc})
 
 def emit_all_segs(segs: List<&2, Seg>, +dev: C.NameMap<Unit>, acc: List<&2, String>) -> String:
   match segs:
@@ -5811,9 +6613,19 @@ def img_body_or_0(img_rev: List<&2, String>) -> String:
 def emit_stat_img2(img_rev: List<&2, String>) -> String:
   C.flatten_rev_chunks(Con{" };", Con{img_body_or_0(img_rev), Con{"CONSTV u64 STAT_IMG[] = { ", Nil{}}}}, SNil{})
 
+def emit_spins_section(img_rev: List<&2, String>, +spin_segs: List<&2, Seg>) -> String:
+  match spin_segs:
+    case Nil{}:
+      emit_stat_img2(img_rev)
+    case _:
+      img_s = emit_stat_img2(img_rev)
+      protos = join_strs(emit_spin_protos(spin_segs, Nil{}), "\n")
+      defs_s = join_strs(emit_all_spin_defs(spin_segs, Nil{}), "\n\n")
+      join_strs(Con{img_s, Con{protos, Con{defs_s, Nil{}}}}, "\n\n")
+
 def ce_ig(ce: CEmit) -> IR.IdGen:
   match ce:
-    case CEmit{_, _, g, _, _, _, _, _, _, _, _, _, _}:
+    case CEmit{_, _, g, _, _, _, _, _, _, _, _, _, _, _, _}:
       g
 
 def collect_bang_step(is_b: Bool, k: List<&2, U32>, ce: CEmit, acc: List<&2, List<&2, U32>>) -> List<&2, List<&2, U32>>:
@@ -5834,9 +6646,12 @@ def compile_to_c(eb: IR.ElabBook, intrs: C.NameMap<IR.IntrC>, effs: List<&2, Eff
   IR.ElabBook{+bk, +srcs, _, +bangs, +bang_cnt, _, _, _, _, _, +extra_fids, frs} = eb
   +intrs2 = intrs
   +fcache = build_fcache_go(srcs, bk, C.nm_emp(IR.FunInfo))
+  opt = build_opt_info(srcs, bk, intrs2, fcache, bang_cnt)
   ig0 = IR.idgen_init()
-  ce0 : CEmit = CEmit{bk, intrs2, ig0, fcache, C.nm_emp(IR.Lay), Nil{}, Nil{}, Nil{}, 0, C.nm_emp(U32), 0, frs, False{}}
-  +ce1b = emit_all_defs_go(srcs, ce0)
+  wq0 : WorkQ = WorkQ{C.nm_emp(Unit), Nil{}, C.nm_emp(Unit), Nil{}}
+  ce0 : CEmit = CEmit{bk, intrs2, ig0, fcache, C.nm_emp(IR.Lay), Nil{}, Nil{}, Nil{}, 0, C.nm_emp(U32), 0, frs, False{}, opt, wq0}
+  ce_seeded = queue_wl_list(Con{C.str_to_bytes("main"), extra_fids}, ce0)
+  +ce1b = drain_workq_loop(200000n, ce_seeded)
   segs_rev = ce_segs_rev(ce1b)
   +clos_rev = ce_clos_rev(ce1b)
   img_rev = ce_img_rev(ce1b)
@@ -5846,7 +6661,9 @@ def compile_to_c(eb: IR.ElabBook, intrs: C.NameMap<IR.IntrC>, effs: List<&2, Eff
   +edges_fwd = all_seg_edges_fwd(all_segs, Nil{})
   live_roots = names_to_fids(Con{C.str_to_bytes("main"), extra_fids}, ce1b, Nil{})
   +live_set = graph_close(live_roots, edges_fwd)
-  +live_segs = filter_live_segs(all_segs, live_set, Nil{})
+  +live_all = filter_live_segs(all_segs, live_set, Nil{})
+  +live_segs = filter_wl_segs(live_all, Nil{})
+  spin_segs = filter_spin_segs(live_all, Nil{})
   bang_roots = collect_bang_fids(srcs, bangs, ce1b, Nil{})
   +dev_set = graph_close(C.rev_names(bang_roots, strs_to_names(clos_rev, Nil{})), edges_fwd)
   +_t_io = ce_fid(ce1b, C.str_to_bytes("IO~emit"))
@@ -5889,7 +6706,7 @@ def compile_to_c(eb: IR.ElabBook, intrs: C.NameMap<IR.IntrC>, effs: List<&2, Eff
   blk_shr_s = IR.str_app("#define BLK_SHR ", C.bool_bit(has_arr))
   tail_defs : List<&2, String> = Con{fid_t_s, Con{cid_t_s, Con{stat_len_s, Con{wl_resw_s, Con{bangs_s, Con{wl_bank_s, Con{wl_load_s, Con{wl_last_s, Con{wl_save_s, Con{wl_take_s, Con{wl_sig_s, Con{wl_all_s, Con{wl_tab_s, Con{main_fid_s, Con{blk_shr_s, Nil{}}}}}}}}}}}}}}}}
   tabs = join_strs(app_strs(C.rev_strs(defs2, Nil{}), tail_defs), "\n")
-  spins = emit_stat_img2(img_rev)
+  spins = emit_spins_section(img_rev, spin_segs)
   segs = emit_all_segs(live_segs, dev_set, Nil{})
   reqs = emit_reqs_go(effs, bk, ce_ig(ce3), Nil{})
   splice_loop(2000000n, SpCont{rt_bytes, Nil{}, Nil{}}, tabs, spins, segs, reqs)

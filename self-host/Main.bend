@@ -6,6 +6,7 @@
 #   bend-self --core [--base <base.bend>] <file>                            (alias for --flatten)
 #   bend-self --check [--base <base.bend>] <file>                           (Pass 3A+B surface WNF/conversion/typecheck)
 #   bend-self --emit-bendtt [--base <base.bend>] <file>                     (Pass 3C .bendtt core elaborator)
+#   bend-self --verdict [--sct] [--base <base.bend>] <file>                 (In-process full verification via BendTT + SCT)
 #   bend-self --to-js [--base <base.bend>] <file>                           (Pass 4B standalone JS backend)
 #   bend-self --to-c [--base <p>] [--runtime-c <p>] [-o <out.c>] <file>     (Pass 4A native BendRT C backend)
 import Base
@@ -15,6 +16,8 @@ import ./Core.bend as C
 import ./Loader.bend as LD
 import ./Check.bend as CK
 import ./Safe.bend as SF
+import ./BttParser.bend as BP
+import ./BttChecker.bend as BC
 import ./EmitJS.bend as EJS
 import ./CompIR.bend as IR
 import ./EmitC.bend as EC
@@ -167,6 +170,139 @@ def run_safe(path: String, base_path: String) -> IO(Unit):
   do IO<Unit>:
     res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
     report_safe(res)
+
+# ---- In-Process Verdict Mode (--verdict / --verdict --sct) ----
+
+def utf8_push_cp_k(lt128: Bool, lt2048: Bool, lt65536: Bool, +cp: U32, acc: List<&2, U32>) -> List<&2, U32>:
+  match lt128 lt2048 lt65536:
+    case True{} _ _:
+      Con{cp, acc}
+    case False{} True{} _:
+      b0 = U32.or(192, U32.shrn(cp, 6n))
+      b1 = U32.or(128, U32.and(cp, 63))
+      Con{b1, Con{b0, acc}}
+    case False{} False{} True{}:
+      b0 = U32.or(224, U32.shrn(cp, 12n))
+      b1 = U32.or(128, U32.and(U32.shrn(cp, 6n), 63))
+      b2 = U32.or(128, U32.and(cp, 63))
+      Con{b2, Con{b1, Con{b0, acc}}}
+    case False{} False{} False{}:
+      b0 = U32.or(240, U32.shrn(cp, 18n))
+      b1 = U32.or(128, U32.and(U32.shrn(cp, 12n), 63))
+      b2 = U32.or(128, U32.and(U32.shrn(cp, 6n), 63))
+      b3 = U32.or(128, U32.and(cp, 63))
+      Con{b3, Con{b2, Con{b1, Con{b0, acc}}}}
+
+def utf8_push_cp(+cp: U32, acc: List<&2, U32>) -> List<&2, U32>:
+  utf8_push_cp_k(U32.is_lt(cp, 128), U32.is_lt(cp, 2048), U32.is_lt(cp, 65536), cp, acc)
+
+def str_to_utf8_go(s: String, acc: List<&2, U32>) -> List<&2, U32>:
+  match s:
+    case SNil{}:
+      C.rev_u32(acc, Nil{})
+    case SCon{c, rest}:
+      str_to_utf8_go(rest, utf8_push_cp(Char.to_u32(c), acc))
+
+def str_to_utf8(s: String) -> List<&2, U32>:
+  str_to_utf8_go(s, Nil{})
+
+def report_btt_chk(r: BC.ChkRes, tbl: BP.Intern) -> IO(Unit):
+  match r:
+    case BC.Ok{}:
+      IO.print("ALL PROOFS CHECK")
+    case BC.Err{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print("SOME PROOFS FAIL")
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case BC.ErrDef{id, msg}:
+      hdr = C.flatten_rev_chunks(Con{":", Con{BP.intern_name(tbl, id), Con{"In ", Nil{}}}}, SNil{})
+      do IO<Unit>:
+        _ : Unit <- IO.print("SOME PROOFS FAIL")
+        _ : Unit <- IO.print(hdr)
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+
+def run_btt_parsed(po: BP.ParseOut) -> IO(Unit):
+  match po:
+    case BP.ParseErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print("SOME PROOFS FAIL")
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case BP.ParseOk{BP.ParsedBook{btt_bk, tbl}}:
+      report_btt_chk(BC.check_book(btt_bk), tbl)
+
+def verdict_after_safe(r: SF.SafeEmitRes) -> IO(Unit):
+  match r:
+    case SF.SafeOk{text}:
+      run_btt_parsed(BP.parse_book(str_to_utf8(text)))
+    case SF.SafeSkip{reason}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(C.flatten_rev_chunks(Con{reason, Con{"SKIP: ", Nil{}}}, SNil{}))
+        IO.exit(2)
+
+def verdict_todo_flag(has_todo: Bool, bk: C.CBook) -> IO(Unit):
+  match has_todo:
+    case True{}:
+      do IO<Unit>:
+        _ : Unit <- IO.print("ERR: TODO(s) found: proof is incomplete")
+        IO.exit(1)
+    case False{}:
+      verdict_after_safe(SF.safe_emit_book(bk))
+
+def verdict_todo_parse(pr: P.ParseBookRes, bk: C.CBook) -> IO(Unit):
+  match pr:
+    case P.PBOk{sb}:
+      verdict_todo_flag(CK.surf_has_todo(sb), bk)
+    case P.PBErr{_}:
+      verdict_after_safe(SF.safe_emit_book(bk))
+
+def verdict_todo_if(maybe_todo: Bool, bs: List<&2, U32>, bk: C.CBook) -> IO(Unit):
+  match maybe_todo:
+    case False{}:
+      verdict_after_safe(SF.safe_emit_book(bk))
+    case True{}:
+      verdict_todo_parse(P.parse_file(bs), bk)
+
+def verdict_todo_read(rr: Result<&1, &1, U32 & String, List<&2, U32>>, bk: C.CBook) -> IO(Unit):
+  match rr:
+    case Fail{_}:
+      verdict_after_safe(SF.safe_emit_book(bk))
+    case Done{+bs}:
+      verdict_todo_if(CK.bytes_has_todo(bs), bs, bk)
+
+def verdict_after_check(cr: CK.CheckRes, bk: C.CBook, path: String) -> IO(Unit):
+  match cr:
+    case CK.CheckOk{}:
+      do IO<Unit>:
+        rr : Result<&1, &1, U32 & String, List<&2, U32>> <- LD.read_file_bytes(C.str_to_bytes(path))
+        verdict_todo_read(rr, bk)
+    case CK.CheckErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(String.append("ERR: ", msg))
+        IO.exit(1)
+
+def verdict_dispatch_sct(use_sct: Bool, +bk: C.CBook, path: String) -> IO(Unit):
+  match use_sct:
+    case True{}:
+      verdict_after_safe(SF.safe_emit_book(bk))
+    case False{}:
+      verdict_after_check(CK.check_book(bk), bk, path)
+
+def report_verdict(r: LD.LoadRes, use_sct: Bool, path: String) -> IO(Unit):
+  match r:
+    case LD.LoadErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(String.append("ERR: ", msg))
+        IO.exit(1)
+    case LD.LoadOk{bk, _}:
+      verdict_dispatch_sct(use_sct, bk, path)
+
+def run_verdict(+path: String, base_path: String, use_sct: Bool) -> IO(Unit):
+  do IO<Unit>:
+    res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
+    report_verdict(res, use_sct, path)
 
 # ---- Pass 4B Mode (--to-js) ----
 
@@ -363,7 +499,7 @@ type CliMode is Data:
 
 def usage_err() -> IO(Unit):
   do IO<Unit>:
-    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--to-js|--to-c] [--base <base.bend>] [--runtime-c <runtime.c>] [-o <out.c>] <file.bend>")
+    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--verdict [--sct]|--to-js|--to-c] [--base <base.bend>] [--runtime-c <runtime.c>] [-o <out.c>] <file.bend>")
     IO.exit(2)
 
 def run_mode(m: CliMode, fp: String, bp: String) -> IO(Unit):
@@ -436,25 +572,62 @@ def ta_loop(fuel: Nat, st: TocArgSt) -> IO(Unit):
 def parse_toc_args(xs: List<String>, bp: String, rt: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>) -> IO(Unit):
   ta_loop(64n, TACont{xs, bp, rt, op, mfp})
 
-def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_js: Bool, is_toc: Bool, a1: String, rest: List<String>) -> IO(Unit):
-  match is_ast is_flat is_chk is_safe is_js is_toc:
-    case True{} _ _ _ _ _:
+type VerdictArgSt is Type:
+  VACont{xs: List<String>, bp: String, sct: Bool, mfp: Maybe<&2, String>}
+  VAErr{}
+
+def va_step_flag(is_base: Bool, is_sct: Bool, is_verdict: Bool, a: String, rest: List<String>, bp: String, sct: Bool, mfp: Maybe<&2, String>) -> VerdictArgSt:
+  match is_base is_sct is_verdict rest:
+    case True{} _ _ Con{v, r2}:
+      VACont{r2, v, sct, mfp}
+    case True{} _ _ Nil{}:
+      VAErr{}
+    case False{} True{} _ r:
+      VACont{r, bp, True{}, mfp}
+    case False{} False{} True{} r:
+      VACont{r, bp, sct, mfp}
+    case False{} False{} False{} r:
+      VACont{r, bp, sct, Some{a}}
+
+def va_loop(fuel: Nat, st: VerdictArgSt) -> IO(Unit):
+  match fuel st:
+    case _ VAErr{}:
+      usage_err()
+    case 0n _:
+      usage_err()
+    case 1n+f VACont{Nil{}, bp, sct, Some{fp}}:
+      run_verdict(fp, bp, sct)
+    case 1n+f VACont{Nil{}, _, _, None{}}:
+      usage_err()
+    case 1n+f VACont{Con{+a, rest}, bp, sct, mfp}:
+      va_loop(f, va_step_flag(String.eq(a, "--base"), String.eq(a, "--sct"), String.eq(a, "--verdict"), a, rest, bp, sct, mfp))
+
+def parse_verdict_args(xs: List<String>, sct0: Bool) -> IO(Unit):
+  va_loop(64n, VACont{xs, "bend2/base.bend", sct0, None{}})
+
+def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_ver: Bool, is_sct: Bool, is_js: Bool, is_toc: Bool, a1: String, rest: List<String>) -> IO(Unit):
+  match is_ast is_flat is_chk is_safe is_ver is_sct is_js is_toc:
+    case True{} _ _ _ _ _ _ _:
       match rest:
         case Con{fp, _}:
           run_ast(fp)
         case Nil{}:
           usage_err()
-    case False{} True{} _ _ _ _:
+    case False{} True{} _ _ _ _ _ _:
       run_mode_args(MFlatten{}, rest)
-    case False{} False{} True{} _ _ _:
+    case False{} False{} True{} _ _ _ _ _:
       run_mode_args(MCheck{}, rest)
-    case False{} False{} False{} True{} _ _:
+    case False{} False{} False{} True{} _ _ _ _:
       run_mode_args(MSafe{}, rest)
-    case False{} False{} False{} False{} True{} _:
+    case False{} False{} False{} False{} True{} _ _ _:
+      parse_verdict_args(rest, False{})
+    case False{} False{} False{} False{} False{} True{} _ _:
+      parse_verdict_args(rest, True{})
+    case False{} False{} False{} False{} False{} False{} True{} _:
       run_mode_args(MToJs{}, rest)
-    case False{} False{} False{} False{} False{} True{}:
+    case False{} False{} False{} False{} False{} False{} False{} True{}:
       parse_toc_args(rest, "bend2/base.bend", "self-host/runtime.c", None{}, None{})
-    case False{} False{} False{} False{} False{} False{}:
+    case False{} False{} False{} False{} False{} False{} False{} False{}:
       run_ast(a1)
 
 def run_path(args: List<String>) -> IO(Unit):
@@ -464,9 +637,11 @@ def run_path(args: List<String>) -> IO(Unit):
       is_flat = Bool.or(String.eq(a1, "--flatten"), String.eq(a1, "--core"))
       is_chk = String.eq(a1, "--check")
       is_safe = String.eq(a1, "--emit-bendtt")
+      is_ver = String.eq(a1, "--verdict")
+      is_sct = String.eq(a1, "--sct")
       is_js = String.eq(a1, "--to-js")
       is_toc = String.eq(a1, "--to-c")
-      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_js, is_toc, a1, rest)
+      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_ver, is_sct, is_js, is_toc, a1, rest)
     case _:
       usage_err()
 
