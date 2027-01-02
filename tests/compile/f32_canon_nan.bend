@@ -31,6 +31,30 @@ def payload_of(i: U32) -> F32:
     case _:
       as_f32(2139095041)   # 0x7f800001 (+sNaN payload)
 
+def low2(f: F32) -> U32:
+  match f:
+    case F32{WCon{False{}, WCon{False{}, _}}}:
+      0
+    case F32{WCon{True{}, WCon{False{}, _}}}:
+      1
+    case F32{WCon{False{}, WCon{True{}, _}}}:
+      2
+    case F32{WCon{True{}, WCon{True{}, _}}}:
+      3
+    case _:
+      9
+
+def tbl_bits(i: U32) -> U32:
+  match i:
+    case 0:
+      match_bits(as_f32(4290772993))
+    case 1:
+      match_bits(as_f32(2139095041))
+    case 2:
+      match_bits(1.0)
+    case _:
+      0
+
 def walk(+n: Nat) -> U32:
   match n:
     case 0n:
@@ -47,6 +71,10 @@ def main() -> U32:
   ii = F32.sub(inf, inf2)
   s1 = U32.add(check(z), check(nz))
   s2 = U32.add(check(sq), check(ii))
-  U32.add(U32.add(s1, s2), walk(2n))
+  s3 = U32.add(b2u(U32.is_eq(match_bits(as_f32(4290772993)), 2143289344)),
+    b2u(U32.is_eq(low2(as_f32(4290772995)), 0)))
+  s4 = U32.add(b2u(U32.is_eq(tbl_bits(0), 2143289344)),
+    b2u(U32.is_eq(tbl_bits(1), 2143289344)))
+  U32.add(U32.add(U32.add(s1, s2), walk(2n)), U32.add(s3, s4))
 
-#|12
+#|16

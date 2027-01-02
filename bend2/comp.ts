@@ -1960,8 +1960,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
 // node. A jump's returns agree or are one word, else it is a cut. A fork
 // runs a join task and a task per call; in sequence one frame serves each
 // step. A self-jump reads its parameters back, typed in the device's loop.
-// A foreign def short of its continuation is an IO action. A C table's F32
-// row is its bits (no JS number has a NaN payload).
+// A foreign def short of its continuation is an IO action.
 
 function emit_hold(sc: Scope, exprs: string[], k: string,
   ks?: Kind[]): string[] {
@@ -2269,14 +2268,17 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
       xs = xs.slice(1);
       continue;
     }
-    const c = w.$ === "Mat" ? term_strip(xs[0]) : null;
+    let c = w.$ === "Mat" ? term_strip(xs[0]) : null;
     if (c?.$ !== "Ctr" || !term_const(c)) {
       return null;
+    }
+    if (c.k === "F32" && Number.isNaN(Bend.f32_from_bits(Bend.u32_from_term(c, "F32")!))) {
+      c = term_force(Bend.Lit("F32", 0x7fc00000)) as Of<"Ctr">;
     }
     const { arms, end } = mat_arms(w);
     const arm = arms.find(([k]) => k === c.k);
     b = arm?.[1] ?? end;
-    xs = arm ? [...ctr_flds(c), ...xs.slice(1)] : xs;
+    xs = arm ? [...ctr_flds(c), ...xs.slice(1)] : [c, ...xs.slice(1)];
     hit = true;
   }
   return !hit || term_any(b, bad) ? null : lets.reduceRight((b2, l) =>
@@ -2497,11 +2499,7 @@ function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
   if (!WORDS[k]) {
     return null;
   }
-  const s = row_term(sc, t);
-  if (k === "F32" && term_const(s)) {
-    return Bend.u32_from_term(s, "F32");
-  }
-  const v = row_val(sc, s, ty) as number | null;
+  const v = row_val(sc, row_term(sc, t), ty) as number | null;
   return v === null ? null : k === "F32" ? Bend.f32_to_bits(v) : v;
 }
 
