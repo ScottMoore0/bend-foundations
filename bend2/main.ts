@@ -526,12 +526,39 @@ async function cli_emit_lib(book: Bend.Book, out: string): Promise<void> {
   }
   const wrap = `\n// Native Library API (#813)\n// =========================\n`
     + `typedef struct { u64* H; } BendCtx;\n`
+    + `static bool lib_sync_dead;\n`
     + `BendCtx* bend_lib_init(int threads) {\n`
     + `  BendCtx* ctx = malloc(sizeof(BendCtx));\n  if (!ctx) return NULL;\n`
+    + `  if (lib_sync_dead) {\n`
+    + `    pthread_mutex_init(&pool_lock, NULL);\n`
+    + `    pthread_cond_init(&pool_wake, NULL);\n`
+    + `    pthread_cond_init(&pool_join, NULL);\n`
+    + `    lib_sync_dead = false;\n  }\n`
+    + `  memset(ALC, 0, sizeof ALC);\n  bank_lock = 0;\n`
     + `  if (!io_stk) io_stk = pool_stack();\n`
     + `  ctx->H = corpus_setup(false, threads > 0 ? threads : cpu_count(), 0);\n`
     + `  return ctx;\n}\n`
-    + `void bend_lib_free(BendCtx* ctx) { if (ctx) free(ctx); }\n`
+    + `void bend_lib_free(BendCtx* ctx) {\n`
+    + `  if (!ctx) return;\n`
+    + `  if (ctx->H && ctx->H == CORPUS) {\n`
+    + `    if (pool_live > 1) {\n`
+    + `      pthread_mutex_lock(&pool_lock);\n`
+    + `      a32_store_rel(&pool_stop, 1);\n`
+    + `      pthread_cond_broadcast(&pool_wake);\n`
+    + `      pthread_mutex_unlock(&pool_lock);\n`
+    + `      for (u32 w = 1; w < pool_live; w += 1) pthread_join(pool_tid[w], NULL);\n`
+    + `    }\n`
+    + `    pool_live = pool_row = pool_done = pool_gen = pool_stop = pool_size = 0;\n`
+    + `    if (!lib_sync_dead) {\n`
+    + `      pthread_cond_destroy(&pool_wake);\n`
+    + `      pthread_cond_destroy(&pool_join);\n`
+    + `      pthread_mutex_destroy(&pool_lock);\n`
+    + `      lib_sync_dead = true;\n    }\n`
+    + `    if (io_stk) { pool_unstack(io_stk); io_stk = NULL; }\n`
+    + `    if (corpus_size) munmap(ctx->H, corpus_size);\n`
+    + `    CORPUS = NULL; corpus_size = 0; bank_lock = 0;\n`
+    + `    memset(ALC, 0, sizeof ALC);\n  }\n`
+    + `  free(ctx);\n}\n`
     + defs.join("\n\n") + "\n#endif\n";
   const hPath = out.replace(/\.(so|dylib|a)$/, ".h");
   const guard = path.basename(hPath).replace(/[^A-Za-z0-9]/g, "_").toUpperCase();

@@ -3405,9 +3405,8 @@ static u32    KEEP_WORDS;
 static u32    CUBE_LOG = 7;
 static u32    bank_lock;
 
-static u32             pool_size;
-static u32             pool_row;
-static u32             pool_done;
+static u32             pool_size, pool_live, pool_row, pool_done, pool_gen, pool_stop;
+static pthread_t       pool_tid[CUBE_T];
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  pool_wake = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  pool_join = PTHREAD_COND_INITIALIZER;
@@ -4680,44 +4679,36 @@ static u32 row_grow(Env e, DEV Term* stk, u32 base, u32 stride, u32 want,
 // ====
 
 static void* pool_try(void* at, u64 bytes) {
-  return mmap(at, bytes, PROT_READ | PROT_WRITE,
-    MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  return mmap(at, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
 }
 
 static void* pool_mmap(u64 bytes) {
   void* p = pool_try(NULL, bytes);
-  if (p == MAP_FAILED) {
-    err_fail("reservation failed");
-  }
+  if (p == MAP_FAILED) err_fail("reservation failed");
   return p;
 }
 
+#define STK_LEN ((1ull << 31) + 16384 + 4 * (u64)SIGSTKSZ)
 static Term* pool_stack(void) {
-  u64   len = 1ull << 31;
-  u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);
-  if (mprotect(p + len, 16384, PROT_NONE)) {
-    err_fail("stack guard failed");
-  }
-  stack_t ss = { .ss_sp = p + len + 16384, .ss_size = alt };
-  sigaltstack(&ss, NULL);
-  struct sigaction sa = { .sa_handler = err_trap,
-    .sa_flags = SA_ONSTACK | SA_NODEFER };
+  u64 len = 1ull << 31;
+  char* p = pool_mmap(STK_LEN);
+  if (mprotect(p + len, 16384, PROT_NONE)) err_fail("stack guard failed");
+  sigaltstack(&(stack_t){ .ss_sp = p + len + 16384, .ss_size = 4 * SIGSTKSZ }, NULL);
+  struct sigaction sa = { .sa_handler = err_trap, .sa_flags = SA_ONSTACK | SA_NODEFER };
   sigaction(SIGSEGV, &sa, NULL);
   sigaction(SIGBUS, &sa, NULL);
   return (Term*)p;
 }
 
-// A wait yields a while before it sleeps, so a short turn pays no wake.
+static void pool_unstack(DEV Term* s) {
+  sigaltstack(&(stack_t){ .ss_flags = SS_DISABLE }, NULL);
+  munmap(s, STK_LEN);
+}
 
 #define POOL_WAIT(c, cv) \
-  for (u32 s = 0; s < 128 && (c); s += 1) { \
-    sched_yield(); \
-  } \
+  for (u32 s = 0; s < 128 && (c); s += 1) sched_yield(); \
   pthread_mutex_lock(&pool_lock); \
-  while (c) { \
-    pthread_cond_wait(&cv, &pool_lock); \
-  } \
+  while (c) pthread_cond_wait(&cv, &pool_lock); \
   pthread_mutex_unlock(&pool_lock);
 
 static u32 pool_step(u32 rows) {
@@ -4757,33 +4748,25 @@ static u32 pool_rows(Env e, DEV Term* stk) {
 }
 
 static void* pool_work(void* arg) {
-  Term* stk  = pool_stack();
-  u32   seen = 0;
-  for (;;) {
-    POOL_WAIT(a32_load(&pool_row) >> 24 == seen, pool_wake)
+  Term* stk = pool_stack();
+  for (u32 seen = 0;;) {
+    POOL_WAIT(a32_load(&pool_row) >> 24 == seen && !a32_load(&pool_stop), pool_wake)
+    if (a32_load_acq(&pool_stop)) { pool_unstack(stk); return NULL; }
     seen = pool_rows((Env){ CORPUS, ALC[(uintptr_t)arg] }, stk);
   }
 }
 
 OUTLINE void pool_open(void) {
-  static bool up;
-  if (up) {
-    return;
-  }
-  up = true;
-  for (u32 w = 1; w < pool_size; w += 1) {
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, pool_work, (void*)(uintptr_t)w)) {
+  if (pool_live) return;
+  pool_live = pool_size;
+  for (u32 w = 1; w < pool_size; w += 1)
+    if (pthread_create(&pool_tid[w], NULL, pool_work, (void*)(uintptr_t)w))
       err_fail("pthread_create");
-    }
-  }
 }
 
 static int cpu_read(const char* path, long* a, long* b) {
   FILE* f = fopen(path, "r");
-  if (f == NULL) {
-    return 0;
-  }
+  if (!f) return 0;
   int n = fscanf(f, "%ld %ld", a, b);
   fclose(f);
   return n;
@@ -4793,29 +4776,23 @@ static long cpu_count(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN);
 #ifdef __linux__
   cpu_set_t set;
-  if (sched_getaffinity(0, sizeof set, &set) == 0) {
-    n = CPU_COUNT(&set);
-  }
-  long q = 0;
-  long p = 0;
+  if (!sched_getaffinity(0, sizeof set, &set)) n = CPU_COUNT(&set);
+  long q = 0, p = 0;
   if (cpu_read("/sys/fs/cgroup/cpu.max", &q, &p) != 2) {
     cpu_read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", &q, &p);
     cpu_read("/sys/fs/cgroup/cpu/cpu.cfs_period_us", &p, &p);
   }
-  if (q > 0 && p > 0 && (q + p - 1) / p < n) {
-    n = (q + p - 1) / p;
-  }
+  if (q > 0 && p > 0 && (q + p - 1) / p < n) n = (q + p - 1) / p;
 #endif
   return n;
 }
 
 OUTLINE void pool_turn(bool grow, u32 rows) {
-  static u32 turn;
   u32 n = rows < CUBE_G ? rows : CUBE_G;
-  turn += 1;
+  pool_gen += 1;
   a32_store(&pool_done, grow ? n : n * pool_step(n));
   pthread_mutex_lock(&pool_lock);
-  a32_store_rel(&pool_row, turn << 24 | grow << 23 | n << 15);
+  a32_store_rel(&pool_row, pool_gen << 24 | grow << 23 | n << 15);
   pthread_cond_broadcast(&pool_wake);
   pthread_mutex_unlock(&pool_lock);
   pool_rows((Env){ CORPUS, ALC[0] }, io_stk);
