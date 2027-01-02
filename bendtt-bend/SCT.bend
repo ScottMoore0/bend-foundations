@@ -1235,12 +1235,159 @@ def book_edges_from(ds: List<&2, S.Def>, +bk: S.Book, +i: U32, +cyc: U32Set) -> 
       es = book_def_edges(us_has(cyc, i), v, bk, i, cyc)
       append_edges(es, book_edges_from(rest, bk, U32.add(i, 1), cyc))
 
+# ---- Exact Per-SCC Decomposition (Sound Lee-Jones-Ben-Amram SCT) ----
+# Every closed walk v -> ... -> v lies entirely inside a single SCC.
+# Dropping cross-SCC edges preserves all self-loops in E+ identically while
+# avoiding O(|E|^3) cross-SCC closure blowup on multi-module books.
+
+type ReachStep is Data:
+  ReachStep{vis: U32Set, changed: Bool}
+
+def reach_add_if(cond: Bool, dst: U32, st: ReachStep) -> ReachStep:
+  match cond:
+    case True{}:
+      match st:
+        case ReachStep{vis, _}:
+          ReachStep{us_add(vis, dst), True{}}
+    case False{}:
+      st
+
+def reach_fwd_pass(es: List<&2, Edge>, st: ReachStep) -> ReachStep:
+  match es:
+    case Nil{}:
+      st
+    case Con{Edge{src, +dst, _}, rest}:
+      match st:
+        case ReachStep{+vis, ch}:
+          add = Bool.and(us_has(vis, src), Bool.not(us_has(vis, dst)))
+          reach_fwd_pass(rest, reach_add_if(add, dst, ReachStep{vis, ch}))
+
+def reach_bwd_pass(es: List<&2, Edge>, st: ReachStep) -> ReachStep:
+  match es:
+    case Nil{}:
+      st
+    case Con{Edge{+src, dst, _}, rest}:
+      match st:
+        case ReachStep{+vis, ch}:
+          add = Bool.and(us_has(vis, dst), Bool.not(us_has(vis, src)))
+          reach_bwd_pass(rest, reach_add_if(add, src, ReachStep{vis, ch}))
+
+def reach_fwd_go(fuel: Nat, +es: List<&2, Edge>, st: ReachStep) -> Maybe<&2, U32Set>:
+  match fuel:
+    case 0n:
+      match st:
+        case ReachStep{vis, False{}}:
+          Some{vis}
+        case ReachStep{_, True{}}:
+          None{}
+    case 1n+f:
+      match st:
+        case ReachStep{vis, False{}}:
+          Some{vis}
+        case ReachStep{vis, True{}}:
+          reach_fwd_go(f, es, reach_fwd_pass(es, ReachStep{vis, False{}}))
+
+def reach_bwd_go(fuel: Nat, +es: List<&2, Edge>, st: ReachStep) -> Maybe<&2, U32Set>:
+  match fuel:
+    case 0n:
+      match st:
+        case ReachStep{vis, False{}}:
+          Some{vis}
+        case ReachStep{_, True{}}:
+          None{}
+    case 1n+f:
+      match st:
+        case ReachStep{vis, False{}}:
+          Some{vis}
+        case ReachStep{vis, True{}}:
+          reach_bwd_go(f, es, reach_bwd_pass(es, ReachStep{vis, False{}}))
+
+def in_scc(v: U32, fwd: U32Set, bwd: U32Set) -> Bool:
+  +v2 = v
+  Bool.and(us_has(fwd, v2), us_has(bwd, v2))
+
+def cons_edge_if(keep: Bool, e: Edge, acc: List<&2, Edge>) -> List<&2, Edge>:
+  match keep:
+    case True{}:
+      Con{e, acc}
+    case False{}:
+      acc
+
+def scc_intra(es: List<&2, Edge>, +fwd: U32Set, +bwd: U32Set, acc: List<&2, Edge>) -> List<&2, Edge>:
+  match es:
+    case Nil{}:
+      acc
+    case Con{Edge{+s, +d, a}, rest}:
+      keep = Bool.and(in_scc(s, fwd, bwd), in_scc(d, fwd, bwd))
+      scc_intra(rest, fwd, bwd, cons_edge_if(keep, Edge{s, d, a}, acc))
+
+def scc_rest(es: List<&2, Edge>, +fwd: U32Set, +bwd: U32Set, acc: List<&2, Edge>) -> List<&2, Edge>:
+  match es:
+    case Nil{}:
+      acc
+    case Con{Edge{+s, +d, a}, rest}:
+      keep = Bool.and(Bool.not(in_scc(s, fwd, bwd)), Bool.not(in_scc(d, fwd, bwd)))
+      scc_rest(rest, fwd, bwd, cons_edge_if(keep, Edge{s, d, a}, acc))
+
+def check_edges_one(nb: List<&2, Edge>) -> Bool:
+  match nb:
+    case Nil{}:
+      True{}
+    case non_empty:
+      +nb2 = non_empty
+      +cl = closure_go(10000n, ClStep{nb2, True{}})
+      Bool.and(is_closed(nb2, cl), all_idem_safe(cl))
+
+type SccStep is Data:
+  SccNext{ok: Bool, rest: List<&2, Edge>}
+  SccDone{ok: Bool}
+
+def scc_step_sets(mf: Maybe<&2, U32Set>, mb: Maybe<&2, U32Set>, +es: List<&2, Edge>) -> SccStep:
+  match mf mb:
+    case Some{+fwd} Some{+bwd}:
+      intra = scc_intra(es, fwd, bwd, Nil{})
+      rest = scc_rest(es, fwd, bwd, Nil{})
+      SccNext{check_edges_one(intra), rest}
+    case _ _:
+      SccDone{check_edges(es)}
+
+def scc_step_one(+es: List<&2, Edge>, +u: U32) -> SccStep:
+  +init = us_add(USEmpty{}, u)
+  mf = reach_fwd_go(4096n, es, ReachStep{init, True{}})
+  mb = reach_bwd_go(4096n, es, ReachStep{init, True{}})
+  scc_step_sets(mf, mb, es)
+
+def scc_check_go(fuel: Nat, st: SccStep) -> Bool:
+  match fuel:
+    case 0n:
+      match st:
+        case SccDone{ok}:
+          ok
+        case SccNext{ok, Nil{}}:
+          ok
+        case SccNext{_, Con{_, _}}:
+          False{}
+    case 1n+f:
+      match st:
+        case SccDone{ok}:
+          ok
+        case SccNext{False{}, _}:
+          False{}
+        case SccNext{True{}, Nil{}}:
+          True{}
+        case SccNext{True{}, Con{Edge{+u, d, a}, rest}}:
+          scc_check_go(f, scc_step_one(Con{Edge{u, d, a}, rest}, u))
+
+def check_edges_scc(base: List<&2, Edge>) -> Bool:
+  nb = dedup_edges(norm_edges(base))
+  scc_check_go(10000n, SccNext{True{}, nb})
+
 def sct_check_cyc(cyc: U32Set, +bk: S.Book) -> Bool:
   match cyc:
     case USEmpty{}:
       True{}
     case non_empty:
-      check_edges(book_edges_from(S.book_defs(bk), bk, 0, non_empty))
+      check_edges_scc(book_edges_from(S.book_defs(bk), bk, 0, non_empty))
 
 def sct_check_edges(+bk: S.Book) -> Bool:
   sct_check_cyc(cyclic_nodes_of(bk), bk)

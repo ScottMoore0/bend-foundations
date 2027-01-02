@@ -384,15 +384,153 @@ def check_def(+bk: S.Book, tb: S.Book, i: U32, d: S.Def) -> ChkRes:
               res_need(S.term_closed(v), "def is not closed",
                 res_need(T.affine_tree(v, bk), "affine live check failed", Ok{}))))))
 
-def check_defs_go(ds: List<&2, S.Def>, +bk: S.Book, +tb: S.Book, +i: U32) -> ChkRes:
+def check_defs_go(ds: List<&2, S.Def>, acc: ChkRes, +bk: S.Book, +tb: S.Book, +i: U32) -> ChkRes:
+  match ds acc:
+    case Nil{} _:
+      acc
+    case Con{_, _} Err{m}:
+      Err{m}
+    case Con{_, _} ErrDef{id, m}:
+      ErrDef{id, m}
+    case Con{d, rest} Ok{}:
+      check_defs_go(rest, check_def(bk, tb, i, d), bk, tb, U32.add(i, 1))
+
+type IdxDef is Data:
+  IdxDef{idx: U32, d: S.Def}
+
+type ParRes is Data:
+  POk{}
+  PErr{idx: U32, r: ChkRes}
+
+def par_of(i: U32, r: ChkRes) -> ParRes:
+  match r:
+    case Ok{}:
+      POk{}
+    case Err{m}:
+      PErr{i, Err{m}}
+    case ErrDef{id, m}:
+      PErr{i, ErrDef{id, m}}
+
+def par_to_chk(r: ParRes) -> ChkRes:
+  match r:
+    case POk{}:
+      Ok{}
+    case PErr{_, cr}:
+      cr
+
+def pick_par(c: Bool, a: ParRes, b: ParRes) -> ParRes:
+  match c:
+    case True{}:
+      a
+    case False{}:
+      b
+
+def par_merge(a: ParRes, b: ParRes) -> ParRes:
+  match a b:
+    case POk{} _:
+      b
+    case PErr{ia, ra} POk{}:
+      PErr{ia, ra}
+    case PErr{+ia, ra} PErr{+ib, rb}:
+      pick_par(U32.is_lt(ia, ib), PErr{ia, ra}, PErr{ib, rb})
+
+def rev_idx_go(xs: List<&2, IdxDef>, acc: List<&2, IdxDef>) -> List<&2, IdxDef>:
+  match xs:
+    case Nil{}:
+      acc
+    case Con{x, rest}:
+      rev_idx_go(rest, Con{x, acc})
+
+def def_count(ds: List<&2, S.Def>, +n: U32) -> U32:
   match ds:
     case Nil{}:
-      Ok{}
+      n
+    case Con{_, rest}:
+      def_count(rest, U32.add(n, 1))
+
+def tag_defs_go(ds: List<&2, S.Def>, +i: U32, acc: List<&2, IdxDef>) -> List<&2, IdxDef>:
+  match ds:
+    case Nil{}:
+      rev_idx_go(acc, Nil{})
     case Con{d, rest}:
-      res_then(check_def(bk, tb, i, d), check_defs_go(rest, bk, tb, U32.add(i, 1)))
+      tag_defs_go(rest, U32.add(i, 1), Con{IdxDef{i, d}, acc})
+
+def take_even_go(xs: List<&2, IdxDef>, acc: List<&2, IdxDef>) -> List<&2, IdxDef>:
+  match xs:
+    case Nil{}:
+      rev_idx_go(acc, Nil{})
+    case Con{x, Nil{}}:
+      rev_idx_go(Con{x, acc}, Nil{})
+    case Con{x, Con{_, rest}}:
+      take_even_go(rest, Con{x, acc})
+
+def take_odd(xs: List<&2, IdxDef>) -> List<&2, IdxDef>:
+  match xs:
+    case Nil{}:
+      Nil{}
+    case Con{_, rest}:
+      take_even_go(rest, Nil{})
+
+def bt_clone(+d: Nat, t: S.BookTrie) -> S.BookTrie:
+  match d:
+    case 0n:
+      t
+    case 1n+p:
+      match t:
+        case S.BTEmpty{}:
+          S.BTEmpty{}
+        case S.BTLeaf{xs}:
+          S.BTLeaf{xs}
+        case S.BTNode{l, r}:
+          S.BTNode{bt_clone(p, l), bt_clone(p, r)}
+
+def book_local(bk: S.Book) -> S.Book:
+  match bk:
+    case S.Book{_, t}:
+      S.Book{Nil{}, bt_clone(4n, t)}
+
+def book_no_defs(bk: S.Book) -> S.Book:
+  match bk:
+    case S.Book{_, t}:
+      S.Book{Nil{}, t}
+
+def check_defs_seq_go(xs: List<&2, IdxDef>, acc: ParRes, +bk: S.Book, +tb: S.Book) -> ParRes:
+  match xs acc:
+    case Nil{} _:
+      acc
+    case Con{_, _} PErr{i, r}:
+      PErr{i, r}
+    case Con{IdxDef{+i, d}, rest} POk{}:
+      check_defs_seq_go(rest, par_of(i, check_def(bk, tb, i, d)), bk, tb)
+
+def check_defs_par(+depth: Nat, +xs: List<&2, IdxDef>, +bk: S.Book, +tb: S.Book) -> ParRes:
+  match depth:
+    case 0n:
+      check_defs_seq_go(xs, POk{}, book_local(bk), book_local(tb))
+    case 1n+d:
+      a b = check_defs_par(d, take_even_go(xs, Nil{}), bk, tb) check_defs_par(d, take_odd(xs), bk, tb)
+      par_merge(a, b)
+
+def pick_nat(c: Bool, a: Nat, b: Nat) -> Nat:
+  match c:
+    case True{}:
+      a
+    case False{}:
+      b
+
+def par_depth(+n: U32) -> Nat:
+  pick_nat(U32.is_lt(n, 128), 0n,
+    pick_nat(U32.is_lt(n, 256), 2n, 3n))
+
+def check_defs_dispatch(d: Nat, ds: List<&2, S.Def>, bk: S.Book, tb: S.Book) -> ChkRes:
+  match d:
+    case 0n:
+      check_defs_go(ds, Ok{}, book_no_defs(bk), book_no_defs(tb), 0)
+    case 1n+p:
+      par_to_chk(check_defs_par(1n+p, tag_defs_go(ds, 0, Nil{}), bk, tb))
 
 def check_book(+ds: List<&2, S.Def>) -> ChkRes:
   +bk = S.book_of(ds)
   tb = S.book_of(make_transparent(ds))
-  res_then(check_defs_go(ds, bk, tb, 0),
+  res_then(check_defs_dispatch(par_depth(def_count(ds, 0)), ds, bk, tb),
     res_need(T.sct_check_edges(bk), "size-change termination failed", Ok{}))
