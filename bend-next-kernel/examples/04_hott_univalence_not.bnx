@@ -1,0 +1,13 @@
+# Example 04 (ACCEPT): HOTT Computational Univalence & O(1) hcast Reduction
+# boolNotEquiv : Eq(Univ, Bool, Bool) computes directly via hcast (zero Kan/Glue!).
+def not(b: Bool) : Bool =
+  if b then False else True
+
+def not_not(b: Bool) : Eq(Bool, not(not(b)), b) =
+  if b then refl else refl
+
+def boolNotEquiv : Eq(Univ, Bool, Bool) =
+  ua(not, not, not_not, not_not)
+
+eval hcast(boolNotEquiv, True)
+eval hcast(trans(boolNotEquiv, boolNotEquiv), True)

@@ -1,0 +1,14 @@
+# Example 01 (ACCEPT): EAL Live Lambda Contraction + Auto Box Inference
+# Zero manual box annotations! Bellman-Ford automatically infers:
+#   - map's `f` at box level 1 (copyable closure `!`)
+#   - add_k's captured `k` promoted to box level 1 (`!`), `xs` stays affine (level 0)
+def add(a: Nat, b: Nat) : Nat =
+  match a { 0 => b, S(p) => S(add(p, b)) }
+
+def map(f: Nat -> Nat, xs: List(Nat)) : List(Nat) =
+  match xs { Nil => Nil, Cons(h, t) => Cons(f(h), map(f, t)) }
+
+def add_k(k: Nat, xs: List(Nat)) : List(Nat) =
+  map(x => add(k, x), xs)
+
+eval add_k(10, [1, 2, 3])

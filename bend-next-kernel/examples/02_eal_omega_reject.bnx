@@ -1,0 +1,4 @@
+# Example 02 (REJECT): EAL Positive-Cycle Rejection of Unstratifiable Self-Application
+# omega = \x => x(x) induces rankV(x) >= rankV(x) + 1 (positive cycle weight +1).
+def omega : Type -> Type =
+  x => x(x)

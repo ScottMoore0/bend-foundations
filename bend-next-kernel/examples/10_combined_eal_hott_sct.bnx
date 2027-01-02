@@ -1,0 +1,27 @@
+# Example 10 (ACCEPT): Unified Bend-Next Program (EAL + SCT + HOTT)
+# Combines SCT mutual recursion + EAL copyable closure map + HOTT funext & univalent hcast!
+def not(b: Bool) : Bool =
+  if b then False else True
+
+def not_not(b: Bool) : Eq(Bool, not(not(b)), b) =
+  if b then refl else refl
+
+def boolNotEquiv : Eq(Univ, Bool, Bool) =
+  ua(not, not, not_not, not_not)
+
+def not_not_eq : Eq(Bool -> Bool, x => not(not(x)), x => x) =
+  funext(x => not_not(x))
+
+def is_even(n: Nat) : Bool =
+  match n { 0 => True, S(k) => is_odd(k) }
+
+def is_odd(n: Nat) : Bool =
+  match n { 0 => False, S(k) => is_even(k) }
+
+def map_bool(f: Bool -> Bool, xs: List(Bool)) : List(Bool) =
+  match xs { Nil => Nil, Cons(h, t) => Cons(f(h), map_bool(f, t)) }
+
+def transport_all(p: Eq(Univ, Bool, Bool), xs: List(Bool)) : List(Bool) =
+  map_bool(b => hcast(p, b), xs)
+
+eval transport_all(boolNotEquiv, [is_even(4), is_odd(4), is_even(3)])

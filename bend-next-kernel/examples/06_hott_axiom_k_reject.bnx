@@ -1,0 +1,13 @@
+# Example 06 (REJECT): Explicit Refutation of Axiom K / Global UIP
+# boolNotEquiv != refl in Eq(Univ, Bool, Bool): hcast(_, True) witnesses False != True.
+def not(b: Bool) : Bool =
+  if b then False else True
+
+def not_not(b: Bool) : Eq(Bool, not(not(b)), b) =
+  if b then refl else refl
+
+def boolNotEquiv : Eq(Univ, Bool, Bool) =
+  ua(not, not, not_not, not_not)
+
+def bad_axiom_k : Eq(Eq(Univ, Bool, Bool), boolNotEquiv, refl) =
+  refl

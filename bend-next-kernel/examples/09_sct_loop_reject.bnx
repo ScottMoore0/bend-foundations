@@ -1,0 +1,7 @@
+# Example 09 (REJECT): SCT Detection of Non-Terminating Mutual Cycle
+# f -> g has no decreasing arc; g -> f has (0 = 0); idempotent f -> f lacks any (i < i).
+def f(n: Nat) : Nat =
+  g(S(n))
+
+def g(n: Nat) : Nat =
+  f(n)

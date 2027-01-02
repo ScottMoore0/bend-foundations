@@ -1,0 +1,12 @@
+# Example 03 (ACCEPT): HOTT Definitional Function Extensionality (Zero Interval, Zero Axiom K)
+# HOEq(Bool -> Bool, f, g) reduces structurally to Pi(x: Bool) -> Eq(Bool, f(x), g(x)).
+def not(b: Bool) : Bool =
+  if b then False else True
+
+def not_not(b: Bool) : Eq(Bool, not(not(b)), b) =
+  if b then refl else refl
+
+def not_not_eq : Eq(Bool -> Bool, x => not(not(x)), x => x) =
+  funext(x => not_not(x))
+
+eval not(not(True))

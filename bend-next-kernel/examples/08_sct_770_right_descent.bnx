@@ -1,0 +1,6 @@
+# Example 08 (ACCEPT): SCT Non-Left-to-Right Descent (Bend #770)
+# Param 0 (`acc`) grows, while param 1 (`n`) strictly decreases: idempotent has (1 < 1).
+def add_right(acc: Nat, n: Nat) : Nat =
+  match n { 0 => acc, S(k) => add_right(S(acc), k) }
+
+eval add_right(10, 5)

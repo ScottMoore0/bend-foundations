@@ -1,0 +1,10 @@
+# Example 07 (ACCEPT): Size-Change Termination for Mutual Recursion
+# is_even -> is_odd (0 < 0) and is_odd -> is_even (0 < 0) compose to strict idempotents.
+def is_even(n: Nat) : Bool =
+  match n { 0 => True, S(k) => is_odd(k) }
+
+def is_odd(n: Nat) : Bool =
+  match n { 0 => False, S(k) => is_even(k) }
+
+eval is_even(10)
+eval is_odd(10)

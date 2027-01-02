@@ -1,0 +1,4 @@
+# Example 05 (ACCEPT): HOTT Structural Disjointness
+# HOEq(Bool, True, False) reduces definitionally to Empty!
+def bool_disjoint(p: Eq(Bool, True, False)) : Empty =
+  p
