@@ -833,10 +833,12 @@ function key_dead(): never {
 // cli_login starts BendAI's CLI login, opens its page and polls until the
 // browser authorized a key (SPEC.md 6.14 of bend-lang.com)
 async function cli_login(): Promise<string> {
-  const st = await fetch(ORIGIN + "/bendai/cli/start", { method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ machine: os.hostname() }) }).then((r) => r.json()).catch(() => null) as
-    { poll_secret?: string; verify_url?: string; expires_at?: string; interval_ms?: number } | null;
+  const post = <T>(route: string, body: unknown): Promise<T | null> =>
+    fetch(ORIGIN + "/bendai/cli/" + route, { method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body) }).then((r) => r.json() as Promise<T>).catch(() => null);
+  const st = await post<{ poll_secret?: string; verify_url?: string; expires_at?: string; interval_ms?: number }>(
+    "start", { machine: os.hostname() });
   if (st === null || typeof st.poll_secret !== "string" || typeof st.verify_url !== "string") {
     throw "Error: " + ORIGIN + " did not start a login";
   }
@@ -847,10 +849,8 @@ async function cli_login(): Promise<string> {
   const until = Date.parse(st.expires_at ?? "") || Date.now() + 600000;
   while (Date.now() < until) {
     await new Promise((r) => setTimeout(r, Math.max(1000, st.interval_ms ?? 2000)));
-    const got = await fetch(ORIGIN + "/bendai/cli/poll", { method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ poll_secret: st.poll_secret }) }).then((r) => r.json()).catch(() => null) as
-      { status?: string; key?: string; login?: string } | null;
+    const got = await post<{ status?: string; key?: string; login?: string }>(
+      "poll", { poll_secret: st.poll_secret });
     if (got?.status === "authorized" && typeof got.key === "string") {
       fs.mkdirSync(path.dirname(BENDAI), { recursive: true });
       fs.writeFileSync(BENDAI, JSON.stringify({ key: got.key, login: got.login ?? "" }) + "\n", { mode: 0o600 });

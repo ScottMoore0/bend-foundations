@@ -85,6 +85,11 @@ type O =
 const vr = (l: number): O => ({ $: "Var", l });
 const ref = (k: string): O => ({ $: "Ref", k });
 const lab = (k: string): O => ({ $: "Lab", k });
+const prj = (h: O): O => ({ $: "Prj", h });
+const enu = (ks: string[]): O => ({ $: "Enu", ks });
+const o_ann = (x: O, T: O): O => ({ $: "Ann", x, T });
+const o_let = (q: Q, l: number, v: O, f: O): O => ({ $: "Let", q, l, v, f });
+const lam = (q: Q, l: number, f: O): O => ({ $: "Lam", q, l, f });
 
 // a bend2 variable: the kernel term it stands for, its bend2 type, and
 // the term a specialized parameter or inlined let stands for (built at
@@ -164,8 +169,9 @@ const QS = ["Q0", "Q1", "Q2"];
 const MARK = ["-", "", "+"];
 
 // the unit type and value
-const UT: O = { $: "Enu", ks: ["()"] };
+const UT: O = enu(["()"]);
 const UV = lab("()");
+const EFQ: O = { $: "Efq" };
 
 // Errors
 // ======
@@ -291,7 +297,7 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
     if (F?.$ !== "All") {
       const n = item_try(e, k, cs);
       ns.push(n);
-      return G == null ? ref(n) : { $: "Ann", x: ref(n), T: apps(vr(0), ps.map(([q], j) => [q, col(cs[j] as HTerm)])) };
+      return G == null ? ref(n) : o_ann(ref(n), apps(vr(0), ps.map(([q], j) => [q, col(cs[j] as HTerm)])));
     }
     const at = (v: HTerm | null, d1 = d): O =>
       go(F.B(v ?? B.Var(F.k, j)), [...cs, v], d1);
@@ -309,7 +315,7 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
         try {
           const t = tele_open(e, scope_nil(), tld.T, [], tld.x);
           const b = term(e, t.s, t.T, false);
-          G = { $: "Ann", x: lams(e, t.ps, b), T: alls(t.ps, { $: "Typ", q: lab("Q1") }) };
+          G = o_ann(lams(e, t.ps, b), alls(t.ps, { $: "Typ", q: lab("Q1") }));
           ps = t.ps;
         } catch (x) {
           if (!(x instanceof Open_Error)) {
@@ -318,10 +324,10 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
           undo(e, m);
         }
       }
-      const hs = vs.map((v): O => ({ $: "Let", q: 0, l: d, v: at(v, d + 1), f: UV }));
+      const hs = vs.map((v): O => o_let(0, d, at(v, d + 1), UV));
       const M: O = adt === null ? mats(QS, (i) => hs[i])
-        : { $: "Prj", h: mats(adt.c.map((c) => name_tt(c.k)), (i) => unit(hs[i])) };
-      return { $: "Ann", x: M, T: { $: "All", q: 1, l: d, A: term(e, scope_nil(), A, false), B: UT } };
+        : prj(mats(adt.c.map((c) => name_tt(c.k)), (i) => unit(hs[i])));
+      return o_ann(M, alls([[1, d, term(e, scope_nil(), A, false)]], UT));
     }
     if (mentions(B.term_lower(F.A, j), (i) => i >= 0 && i < j)) {
       oos("a specialized parameter whose type names a parameter");
@@ -348,9 +354,9 @@ function root_emit(e: Safe, k: Name): [string[], string | null] {
   if (G === undefined) {
     return [ns, null];
   }
-  const v: O = { $: "Let", q: 0, l: 1, v: h, f: UV };
+  const v: O = o_let(0, 1, h, UV);
   const n = fresh(e, name_tt(k));
-  e.out.push([n, UT, G === null ? v : { $: "Let", q: 0, l: 0, v: G, f: v }, false]);
+  e.out.push([n, UT, G === null ? v : o_let(0, 0, G, v), false]);
   return [ns, n];
 }
 
@@ -463,12 +469,12 @@ function adt_emit(e: Safe, cols: Cols, n: string, tld: ADT): void {
   // a constructor's fields as a Σ chain ending in <()>
   const fs = (c: B.Ctr) => alls(tele_open(e, s, fill(e.book, c.T, xs), [], Infinity).ps, UT, "Sig");
   const ks = tld.c.map((c) => name_tt(c.k));
-  const Enu: O = { $: "Enu", ks };
-  e.out.push([am, alls(ps, { $: "All", q: 1, l: t, A: Enu, B: G }), lams(e, ps, mats(ks, (i) => fs(tld.c[i]))), false]);
+  const Enu: O = enu(ks);
+  e.out.push([am, alls([...ps, [1, t, Enu]], G), lams(e, ps, mats(ks, (i) => fs(tld.c[i]))), false]);
   const at = (k: string) => apps(ref(k), ps.map(([q, l]) => [q, vr(l)]));
-  e.out.push([n, alls(ps, G), lams(e, ps, { $: "Sig", q: 1, l: t, A: Enu, B: apps(at(am), [[1, vr(t)]]) }), false]);
+  e.out.push([n, alls(ps, G), lams(e, ps, alls([[1, t, Enu]], apps(at(am), [[1, vr(t)]]), "Sig")), false]);
   if (tld.c.length === 0) {
-    e.out.push([fresh(e, n + ".efq"), alls(ps, { $: "All", q: 1, l: t, A: at(n), B: { $: "Enu", ks: [] } }), lams(e, ps, { $: "Prj", h: { $: "Efq" } }), false]);
+    e.out.push([fresh(e, n + ".efq"), alls([...ps, [1, t, at(n)]], enu([])), lams(e, ps, prj(EFQ)), false]);
   }
 }
 
@@ -772,7 +778,7 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   // binder), a match goes to the arm it takes, whose fields it binds so
   const v = top === undefined ? s.cols[0] ?? null : null;
   if (v !== null && x.$ === "Lam") {
-    const s2 = scope_bind({ ...s, cols: s.cols.slice(1) }, { $: "Efq" }, all?.A ?? null, v);
+    const s2 = scope_bind({ ...s, cols: s.cols.slice(1) }, EFQ, all?.A ?? null, v);
     return tree(e, s2, x.f(B.Var(x.k, s.d)), fs);
   }
   if (v !== null && node(x)) {
@@ -789,12 +795,12 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   }
   // inside a chain, split the field off first; else take the column
   const fs2 = top === undefined ? fs : [...fs.slice(0, -1), { ...top, n: top.n - 1 }];
-  const wrap = (o: O): O => top === undefined ? o : { $: "Prj", h: o };
+  const wrap = (o: O): O => top === undefined ? o : prj(o);
   const s1 = top === undefined ? { ...s, cols: s.cols.slice(1) } : s;
   const q = all === null ? 1 : quant(all.q);
   if (x.$ === "Lam") {
     const l = s.D;
-    const empty: O[] = q > 0 && all !== null && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Prj", h: { $: "Efq" } }, x: vr(l) }] : s.empty;
+    const empty: O[] = q > 0 && all !== null && no_ctr_left(e, all.A) ? [...s.empty, apps(prj(EFQ), [[1, vr(l)]])] : s.empty;
     const s2 = scope_var({ ...s1, empty }, all?.A ?? null, q);
     const y: HTerm = B.Var(x.k, s.d);
     const f = tree(e, s2, typed(x.f(y), all?.B(y)), fs2);
@@ -811,11 +817,11 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
   // λx => (λ{..} x y..)
   const mat = (cv: number[], dry: boolean): O => {
     if (cv.length === 0) {
-      return wrap({ $: "Prj", h: swi(e, { ...s1, dry }, x, T, fs2, []) });
+      return wrap(prj(swi(e, { ...s1, dry }, x, T, fs2, [])));
     }
     const l = s.D;
     const sw = swi(e, scope_hide({ ...s1, dry, again: true }, q), x, T, fs2, cv);
-    return wrap({ $: "Lam", q, l, f: apps({ $: "Prj", h: sw }, [[q, vr(l)], ...cv.map((y): [Q, O] => [s.kq[y] ?? 1, vr(y)])]) });
+    return wrap(lam(q, l, apps(prj(sw), [[q, vr(l)], ...cv.map((y): [Q, O] => [s.kq[y] ?? 1, vr(y)])])));
   };
   // the arms, to count uses: dry inside a match being built again (an
   // inner match is then only the variables it names, once each, as after
@@ -842,7 +848,7 @@ function tree(e: Safe, s: Scope, t: HTerm, fs: Chain[]): O {
     return js.length > 0 && mentions(B.term_lower(b.T, s.d), (k) => js.includes(k)) ? [...vs, ...ls] : vs;
   }, cv1).sort((a, b) => a - b);
   if (s.dry) {
-    return apps({ $: "Efq" }, [...Array(s.D).keys()].filter((l) => us.has(l)).map((l) => [use(l) > 0 ? 1 : 0, vr(l)]));
+    return apps(EFQ, [...Array(s.D).keys()].filter((l) => us.has(l)).map((l) => [use(l) > 0 ? 1 : 0, vr(l)]));
   }
   if (cv.length === 0 && !s.again) {
     return o;
@@ -858,7 +864,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
   switch (x.$) {
     case "Efq": {
       if (all === null || no_ctr_left(e, all.A) || s.empty.length === 0) {
-        return { $: "Efq" };
+        return EFQ;
       }
       // tags remain, but a live tag in scope is of the empty enum
       return lams2(quant(all.q), s.D, convoy_bind(e, scope_hide(scope_hide(s)), cv, (s2) => s2.empty[0]));
@@ -878,7 +884,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
       const q = quant(all.q);
       const l = s.D;
       const f = x.$ === "Lam" ? x : B.term_strip(eta(t, all)) as Of<"Lam">;
-      const empty: O[] = q > 0 && no_ctr_left(e, all.A) ? [...s.empty, { $: "App", q: 1, f: { $: "Efq" }, x: vr(l) }] : s.empty;
+      const empty: O[] = q > 0 && no_ctr_left(e, all.A) ? [...s.empty, apps(EFQ, [[1, vr(l)]])] : s.empty;
       const s2 = { ...scope_hide(scope_hide(s, q), q), empty, tags: [...s.tags, l] };
       // the default's binder is the pair of the tag and the fields
       const pair: O = { $: "Tup", q: 1, a: vr(l), b: vr(l + 1) };
@@ -891,7 +897,7 @@ function swi(e: Safe, s: Scope, t: HTerm, T: HTerm | null, fs: Chain[], cv: numb
 
 // λt => λf => b at q, a default's tag and fields
 function lams2(q: Q, l: number, b: O): O {
-  return { $: "Lam", q, l, f: { $: "Lam", q, l: l + 1, f: b } };
+  return lam(q, l, lam(q, l + 1, b));
 }
 
 // the goals of a bare match of type all: c's arm at c's fields, then
@@ -996,8 +1002,8 @@ function datum(e: Safe, x: HTerm): HTerm {
 }
 
 // a nat's size is its value
-function kids(t: B.LTerm): B.LTerm[] {
-  return Object.values(t).flat().filter(is_o) as unknown[] as B.LTerm[];
+function kids<T extends object>(t: T): T[] {
+  return Object.values(t).flat().filter(is_o) as unknown[] as T[];
 }
 function size(t: B.LTerm): number {
   return B.nat_from_term(t) ?? kids(t).reduce((n, y) => n + size(y), 1);
@@ -1021,11 +1027,7 @@ function eta(t: HTerm, all: Of<"All">): HTerm {
 }
 
 function mentions(t: B.LTerm, p: (i: number) => boolean): boolean {
-  if (typeof t !== "object" || t === null) {
-    return false;
-  }
-  const o = t as Record<string, unknown>;
-  return o.$ === "Var" && p(o.i as number) || Object.entries(o).some(([k, v]) => k !== "s" && mentions(v as B.LTerm, p));
+  return t.$ === "Var" && p(t.i) || kids(t).some((v) => mentions(v, p));
 }
 
 function no_ctr_left(e: Safe, T: HTerm): boolean {
@@ -1076,7 +1078,7 @@ function term(e: Safe, s0: Scope, t: HTerm, live: boolean): O {
       return args(e, s, x.k, tld.T, x.x, live);
     }
     case "Typ": return { $: "Typ", q: term(e, s, x.g, false) };
-    case "All": return { $: "All", q: quant(x.q), l: s.D, A: term(e, s, x.A, false), B: term(e, scope_var(s, x.A), x.B(B.Var(x.k, s.d)), false) };
+    case "All": return alls([[quant(x.q), s.D, term(e, s, x.A, false)]], term(e, scope_var(s, x.A), x.B(B.Var(x.k, s.d)), false));
     case "Lam": case "Mat": case "Efq": return tree(e, { ...s, cols: [] }, t, []);
     case "Let": return let_term(e, s, x, live);
     case "Ctr": return ctr_term(e, s, x, T, live);
@@ -1092,7 +1094,7 @@ function term(e: Safe, s0: Scope, t: HTerm, live: boolean): O {
     case "Eql": return { $: "Eql", a: arg_term(e, s, x.a, x.T, false), b: arg_term(e, s, x.b, x.T, false), T: term(e, s, x.T, false) };
     case "Rfl": return { $: "Rfl" };
     case "Rwt": return rwt_term(e, s, x, live);
-    case "Qnt": return { $: "Enu", ks: QS };
+    case "Qnt": return enu(QS);
     case "Qua": return lab(QS[quant(x.q)]);
     case "Min": return { $: "Min", a: term(e, s, x.a, live), b: term(e, s, x.b, live) };
     case "Hol": return oos("a hole");
@@ -1231,15 +1233,12 @@ function group_new(e: Safe, k: Name, hs: Name[]): Group | null {
 }
 
 // the arguments of each call to k in the lowered term t
-function back(t: unknown, k: Name): B.LTerm[][] {
-  if (typeof t !== "object" || t === null) {
-    return [];
-  }
-  let [f, xs]: [B.LTerm, B.LTerm[]] = [t as B.LTerm, []];
+function back(t: B.LTerm, k: Name): B.LTerm[][] {
+  let [f, xs]: [B.LTerm, B.LTerm[]] = [t, []];
   while (f.$ === "App" || f.$ === "Ann") {
     [f, xs] = f.$ === "App" ? [f.f, [f.x, ...xs]] : [f.x, xs];
   }
-  return f.$ === "Ref" && f.k === k && xs.length > 0 ? [xs] : Object.entries(t).flatMap(([j, v]) => j === "s" ? [] : back(v, k));
+  return f.$ === "Ref" && f.k === k && xs.length > 0 ? [xs] : kids(t).flatMap((v) => back(v, k));
 }
 
 // what an emission has added, which a Regroup below it undoes. Emission
@@ -1284,7 +1283,7 @@ function group_call(e: Safe, s: Scope, g: Group, m: Name, ps: Arg[], R: HTerm, l
   const sel = tup([[1, lab(name_tt(g.k))]]);
   const x = apps(ref(k), [...pass(e, s, k, ps.slice(0, n), live, g.qs),
     [1, m === g.k ? sel : tup([[1, lab(name_tt(m))], [1, sel]])], ...pass(e, s, k, ps.slice(n), live)]);
-  return { $: "Ann", x, T: term(e, s, R, false) };
+  return o_ann(x, term(e, s, R, false));
 }
 
 // the group at the specialized lead arguments cols: ∀lead -> ∀s:Sel ->
@@ -1303,8 +1302,8 @@ function group_emit(e: Safe, g: Group, cols: Cols, n: string): void {
   };
   // the selector's match: a member's arm past its tag (and a helper's ((.k, ()), ()))
   const tags = g.ms.map(name_tt);
-  const sel = (f: (m: Name) => O): O => ({ $: "Prj", h: mats(tags, (i) => i === 0 ? unit(f(g.ms[i]))
-    : { $: "Prj", h: { $: "Prj", h: mats([name_tt(g.k)], () => unit(unit(f(g.ms[i])))) } }) });
+  const sel = (f: (m: Name) => O): O => prj(mats(tags, (i) => i === 0 ? unit(f(g.ms[i]))
+    : prj(prj(mats([name_tt(g.k)], () => unit(unit(f(g.ms[i]))))))));
   const l0 = s.D;
   const s0 = scope_hide(s, 1);
   const mode = sel((m) => {
@@ -1312,8 +1311,8 @@ function group_emit(e: Safe, g: Group, cols: Cols, n: string): void {
     return alls(r.ps, term(e, r.s, r.T, false));
   });
   // the selectors' type: Σt:<tags> -> (λ{k: <()>; h: Σ(Σ<k> -> <()>) -> <()>; ..} t)
-  const help: O = alls([[1, l0 + 1, alls([[1, l0 + 1, { $: "Enu", ks: [name_tt(g.k)] }]], UT, "Sig")]], UT, "Sig");
-  const Sel = alls([[1, l0, { $: "Enu", ks: tags }]], apps(mats(tags, (i) => i === 0 ? UT : help), [[1, vr(l0)]]), "Sig");
+  const help: O = alls([[1, l0 + 1, alls([[1, l0 + 1, enu([name_tt(g.k)])]], UT, "Sig")]], UT, "Sig");
+  const Sel = alls([[1, l0, enu(tags)]], apps(mats(tags, (i) => i === 0 ? UT : help), [[1, vr(l0)]]), "Sig");
   const To = alls([...ls, [1, l0, Sel]], apps(mode, [[1, vr(l0)]]));
   const ks = ls.filter(([q]) => q === 1).map(([, l]) => l);
   const body = sel((m) => convoy_bind(e, s0, ks, (s2) => {
@@ -1340,7 +1339,7 @@ function arm(e: Safe, s: Scope, k: Name, cols: Cols, vs: Array<[Q, O]>): O {
     if (F.$ !== "All" || v === null && j === vs.length) {
       break;
     }
-    si = scope_bind({ ...si, cols: si.cols.slice(1) }, v !== null ? { $: "Efq" } : vs[j++][1], F.A, v ?? undefined);
+    si = scope_bind({ ...si, cols: si.cols.slice(1) }, v !== null ? EFQ : vs[j++][1], F.A, v ?? undefined);
     t = x.f(B.Var(x.k, si.d - 1));
   }
   return apps(tree(e, si, t, []), vs.slice(j));
@@ -1423,7 +1422,7 @@ function let_term(e: Safe, s: Scope, x: Of<"Let">, live: boolean, inl = new Set<
     const q = quant(x.q[j]);
     const V = open(x.v[j])[1];
     if (inl.has(j)) {
-      s2 = scope_bind(s2, { $: "Efq" }, V, x.v[j]);
+      s2 = scope_bind(s2, EFQ, V, x.v[j]);
       continue;
     }
     // a parallel let's value sees s's variables, below the lets before it
@@ -1441,7 +1440,7 @@ function let_term(e: Safe, s: Scope, x: Of<"Let">, live: boolean, inl = new Set<
   if (more.length > 0) {
     return let_term(e, s, x, live, new Set([...inl, ...more]));
   }
-  return ls.reduceRight<O>((b, [q, l, v]) => ({ $: "Let", q: copies(e, q, b, [l]), l, v, f: b }), f);
+  return ls.reduceRight<O>((b, [q, l, v]) => o_let(copies(e, q, b, [l]), l, v, b), f);
 }
 
 // a rewrite: the kernel's J, whose motive binds the endpoint at l and
@@ -1477,14 +1476,14 @@ function self_arg(o: O, k: string, l: number): boolean {
     h = h.f;
   }
   return (found && h.$ === "Ref" && h.k === k)
-    || Object.values(o).some((v) => is_o(v) && self_arg(v, k, l));
+    || kids(o).some((v) => self_arg(v, k, l));
 }
 
 function o_refs(o: O, out = new Set<string>()): Set<string> {
   if (o.$ === "Ref") {
     out.add(o.k);
   }
-  for (const v of Object.values(o).filter(is_o)) {
+  for (const v of kids(o)) {
     o_refs(v, out);
   }
   return out;
@@ -1510,7 +1509,7 @@ function alls(ps: Binder[], b: O, $: "All" | "Sig" = "All"): O {
 
 // h runs from the last label to the first: what it names goes out in that order
 function mats(ks: string[], h: (i: number) => O): O {
-  return ks.reduceRight<O>((m, k, i) => ({ $: "Mat", k, h: h(i), m }), { $: "Efq" });
+  return ks.reduceRight<O>((m, k, i) => ({ $: "Mat", k, h: h(i), m }), EFQ);
 }
 
 // the match that splits a Σ chain's unit, then h
@@ -1520,7 +1519,7 @@ function unit(h: O): O {
 
 // λs over b, at the binders ps; one that uses its variable twice copies it
 function lams(e: Safe, ps: Array<[Q, number, ...unknown[]]>, b: O): O {
-  return ps.reduceRight<O>((f, [q, l]) => ({ $: "Lam", q: copies(e, q, f, [l]), l, f }), b);
+  return ps.reduceRight<O>((f, [q, l]) => lam(copies(e, q, f, [l]), l, f), b);
 }
 
 // q, or 2 if q = 1 and b uses one of the levels ls twice: its binder copies
@@ -1532,7 +1531,7 @@ function copies(e: Safe, q: Q, b: O, ls: number[]): Q {
 // o, annotated at T unless the kernel infers it; with no T, why says
 // why it cannot go out
 function ann(e: Safe, s: Scope, o: O, T: HTerm | null, why: string): O {
-  return inferable(o) ? o : T !== null ? { $: "Ann", x: o, T: term(e, s, T, false) } : oos(why);
+  return inferable(o) ? o : T !== null ? o_ann(o, term(e, s, T, false)) : oos(why);
 }
 
 function inferable(o: O): boolean {
@@ -1549,27 +1548,23 @@ function o_uses(e: Safe, o: O): Map<number, number> {
     return kept;
   }
   const out = new Map<number, number>();
-  const add = (l: number, n: number) => {
-    out.set(l, (out.get(l) ?? 0) + n);
-  };
+  const add = (l: number, n: number) => out.set(l, (out.get(l) ?? 0) + n);
   const go = (o: O, live: boolean): void => {
     const sub = e.uses.get(o);
     if (sub !== undefined) {
       return sub.forEach((n, l) => add(l, live ? n : 0));
     }
-    switch (o.$) {
-      case "Var": return add(o.l, live ? 1 : 0);
-      case "Ann": go(o.x, live); return go(o.T, false);
-      case "Let": go(o.v, live && o.q > 0); return go(o.f, live);
-      case "All": case "Sig": go(o.A, false); return go(o.B, false);
-      case "Lam": return go(o.f, live);
-      case "App": go(o.f, live); return go(o.x, live && o.q > 0);
-      case "Tup": go(o.a, live && o.q > 0); return go(o.b, live);
-      case "Prj": return go(o.h, live);
-      case "Mat": go(o.h, live); return go(o.m, live);
-      case "Min": go(o.a, live); return go(o.b, live);
-      case "Eql": go(o.a, false); go(o.b, false); return go(o.T, false);
-      case "Rwt": go(o.e, live); go(o.P, false); return go(o.f, live);
+    if (o.$ === "Var") {
+      return add(o.l, live ? 1 : 0);
+    }
+    if (o.$ === "Typ") {
+      return;
+    }
+    const dead = o.$ === "All" || o.$ === "Sig" || o.$ === "Eql";
+    for (const [k, v] of Object.entries(o)) {
+      if (is_o(v)) {
+        go(v, !dead && k !== "T" && k !== "P" && live && (!("q" in o) || !"vxa".includes(k) || o.q > 0));
+      }
     }
   };
   go(o, true);

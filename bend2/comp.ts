@@ -172,26 +172,23 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   ...tpl_ops("U32.", "to_nat:: from_nat:(u32):>>>0",
     "((u64)$o($0))", "($0 $o)"),
   ...tpl_ops("F32.", "add:+ sub:- mul:* div:/",
-    "f32_rewrap(f32_unbox($0) $o f32_unbox($1))", "Math.fround($0 $o $1)"),
-  "F32.neg": { C: "f32_rewrap(-f32_unbox($0))", JS: "(-$0)" },
-  ...tpl_ops("F32.", CMPS, "((u64)(f32_unbox($0) $o f32_unbox($1)))",
-    "($0 $o $1)"),
+    f32_c("$0 $o $1"), "Math.fround($0 $o $1)"),
+  "F32.neg": { C: f32_c("-$0"), JS: "(-$0)" },
+  ...tpl_ops("F32.", CMPS, f32_c("$0 $o $1", false), "($0 $o $1)"),
   ...tpl_ops("F32.", "sqrt exp log log2 log10 sin cos tan asin acos atan"
     + " sinh cosh tanh floor ceil trunc abs:fabs:abs",
-    "f32_rewrap((f32)$o(f32_unbox($0)))", "Math.fround(Math.$o($0))"),
-  ...tpl_ops("F32.", "atan2",
-    "f32_rewrap((f32)$o(f32_unbox($0), f32_unbox($1)))",
-    "Math.fround(Math.$o($0, $1))"),
+    f32_c("(f32)$o($0)"), "Math.fround(Math.$o($0))"),
+  "F32.atan2": {
+    C:  f32_c("(f32)atan2($0, $1)"),
+    JS: "Math.fround(Math.atan2($0, $1))",
+  },
   // IEEE's pow(1, y) and pow(-1, inf) are 1; JS's Math.pow says NaN
   "F32.pow": {
-    C:  "f32_rewrap((f32)pow(f32_unbox($0), f32_unbox($1)))",
+    C:  f32_c("(f32)pow($0, $1)"),
     JS: "($0 === 1 || $0 === -1 && Math.abs($1) === Infinity ? 1"
       + " : Math.fround(Math.pow($0, $1)))",
   },
-  "F32.mod": {
-    C:  "f32_rewrap((f32)fmod(f32_unbox($0), f32_unbox($1)))",
-    JS: "Math.fround($0 % $1)",
-  },
+  "F32.mod": { C: f32_c("(f32)fmod($0, $1)"), JS: "Math.fround($0 % $1)" },
   "F32.to_u32": {
     C:  "f32_to_u32($0)",
     JS: "($0 >= 1 && $0 < 4294967296 ? Math.floor($0) : 0)",
@@ -362,23 +359,15 @@ function probe(k: Name): Of<"Var"> {
   return p;
 }
 
-function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
+function term_same(a: HTerm, b: HTerm): boolean {
   const x = Bend.term_strip(a);
-  const y = Bend.term_strip(b) as any;
-  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
-    k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
-  if (x === y || x.$ !== y.$) {
+  const y = Bend.term_strip(b);
+  if (x === y || x.$ !== y.$ || (x.$ === "Ctr" && x.k !== (y as Of<"Ctr">).k)) {
     return x === y;
   }
-  if (x.$ === "Lam") {
-    const v: HTerm = Bend.Var(x.k, d);
-    return x.k === y.k && x.q?.$ === y.q?.$ && term_same(x.f(v), y.f(v), d + 1);
-  }
-  return x.$ === "App" ? term_same(x.f, y.f, d) && term_same(x.x, y.x, d)
-    : x.$ === "Ctr" ? x.k === y.k && x.x.length === y.x.length
-      && x.x.every((t, i) => term_same(t, y.x[i], d))
-    : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d)
-      && term_same(x.m, y.m, d) : key(x) === key(y);
+  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, 1 << 29), (k, v) =>
+    k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
+  return key(x) === key(y);
 }
 
 function probe_of(t: HTerm): Of<"Var"> {
@@ -555,6 +544,11 @@ function op_bare(t: HTerm): boolean {
   return s.$ === "Var" || term_const(s) && !(s.$ === "Ctr"
     && (s.k in OPTIMIZED.Array || FL.js
     && Bend.u32_from_term(s, "F32")! >= 2 ** 31));
+}
+
+function f32_c(e: string, wrap = true): string {
+  const s = e.replace(/\$(\d)/g, "f32_unbox($$$1)");
+  return wrap ? `f32_rewrap(${s})` : `((u64)(${s}))`;
 }
 
 function tpl_ops(pre: string, names: string, C: string, JS = C) {
@@ -754,16 +748,15 @@ function lay_at(A: HTerm | null, v: Val): Lay {
     ty_holds(A, { tags: "Var App", not: false })) ? v.lay : lay_of(A);
 }
 
-function lay_eq(a: Lay, b: Lay, seen = new Map<Lay, Lay>()): boolean {
-  if (a === b || seen.get(a) === b) {
+function lay_eq(a: Lay, b: Lay): boolean {
+  if (a === b) {
     return true;
   }
-  seen.set(a, b);
   const x = a.arms ?? {}, y = b.arms ?? {};
   return a.ks.join() === b.ks.join()
     && Object.keys(x).join() === Object.keys(y).join()
     && Object.entries(x).every(([k, ls]) => ls.length === y[k].length
-      && ls.every((l, i) => lay_eq(l, y[k][i], seen)));
+      && ls.every((l, i) => lay_eq(l, y[k][i])));
 }
 
 function lay_c(k: Kind): string {
@@ -2508,7 +2501,7 @@ function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
   if (k === "F32" && term_const(s)) {
     return Bend.u32_from_term(s, "F32");
   }
-  const v = row_val(sc, s, ty) as number | null;
+  const v = row_val(sc, s) as number | null;
   return v === null ? null : k === "F32" ? Bend.f32_to_bits(v) : v;
 }
 
@@ -2520,17 +2513,17 @@ function row_term(sc: Scope, t: HTerm): HTerm {
   return emit_fold(sc, s) ?? s;
 }
 
-function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
+function row_val(sc: Scope, s: HTerm): Cell | null {
   if (term_const(s)) {
     const c = term_strip(s) as Of<"Ctr">;
-    const k = ty === null ? FL.book.ctrs[c.k].f : ty_adt(ty)?.k;
+    const k = FL.book.ctrs[c.k].f;
     const u = k === "U32" || k === "F32" ? Bend.u32_from_term(c, k) : null;
     return u !== null ? k === "F32" ? Bend.f32_from_bits(u) : u
       : k === "Nat" ? nat_peel(c)[1] : null;
   }
   const m = term_spine(s);
   const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.JS : undefined;
-  const xs = m.args.map((a) => row_val(sc, row_term(sc, a), null));
+  const xs = m.args.map((a) => row_val(sc, row_term(sc, a)));
   // an op's JS runs here if it calls nothing past EXACT
   return js === undefined || xs.includes(null)
     || /\b(?!fround\(|imul\()\w+\(/.test(js) ? null
@@ -4066,10 +4059,7 @@ INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
 }
 
 INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
-  if (arr) {
-    return H[loc + i];
-  }
-  return (u64)*blk_ptr(H, loc, i);
+  return arr ? H[loc + i] : (u64)*blk_ptr(H, loc, i);
 }
 
 INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
@@ -4998,6 +4988,17 @@ static u64 gpu_hash(void) {
   return key;
 }
 
+static void cu_ok(CUresult r, const char* msg) {
+  if (r != CUDA_SUCCESS) {
+    err_fail(msg);
+  }
+}
+
+static int gpu_attr(CUdevice_attribute attr, int val) {
+  cuDeviceGetAttribute(&val, attr, gpu_dev);
+  return val;
+}
+
 #define GPU_CHECK(fn, ...) do { \
   if ((result = fn(__VA_ARGS__)) != CUDA_SUCCESS) { why = #fn; goto fail; } \
 } while (0)
@@ -5016,9 +5017,7 @@ static const char* gpu_probe(void) {
   if (managed == 0) {
     return "CUDA device lacks concurrent managed access (WSL2 lacks it)";
   }
-  int l2 = 1 << 23;
-  cuDeviceGetAttribute(&l2, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, gpu_dev);
-  int units = l2 >> 16;
+  int units = gpu_attr(CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, 1 << 23) >> 16;
   CUBE_LOG  = 31 - clz(units < 16 ? 16 : units > 128 ? 128 : units);
   GPU_CHECK(cuDevicePrimaryCtxRetain, &ctx, gpu_dev);
   result = cuCtxSetCurrent(ctx);
@@ -5041,9 +5040,8 @@ fail:;
 
 static u64* gpu_map(u64 bytes) {
   CUdeviceptr p = 0;
-  if (cuMemAllocManaged(&p, bytes, CU_MEM_ATTACH_GLOBAL) != CUDA_SUCCESS) {
-    err_fail("corpus reservation failed");
-  }
+  cu_ok(cuMemAllocManaged(&p, bytes, CU_MEM_ATTACH_GLOBAL),
+    "corpus reservation failed");
 #if CUDA_VERSION >= 13000
   cuMemAdvise(p, bytes, CU_MEM_ADVISE_SET_PREFERRED_LOCATION,
     (CUmemLocation){ CU_MEM_LOCATION_TYPE_DEVICE, gpu_dev });
@@ -5056,14 +5054,11 @@ static u64* gpu_map(u64 bytes) {
 }
 
 static bool gpu_make(const char* path) {
-  int cc[2] = {0, 0};
-  cuDeviceGetAttribute(cc,
-    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, gpu_dev);
-  cuDeviceGetAttribute(cc + 1,
-    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, gpu_dev);
   char arch[40];
   char bag[24];
-  snprintf(arch, sizeof arch, "--gpu-architecture=sm_%d%d", cc[0], cc[1]);
+  snprintf(arch, sizeof arch, "--gpu-architecture=sm_%d%d",
+    gpu_attr(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, 0),
+    gpu_attr(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, 0));
   snprintf(bag, sizeof bag, "-DCUBE_LOG=%u", CUBE_LOG);
   const char* opts[] = { arch, bag, "--fmad=false", "-default-device" };
   nvrtcProgram prog;
@@ -5091,9 +5086,7 @@ static bool gpu_make(const char* path) {
   FILE* out = fopen(path, "wb");
   bool  ok  = out != NULL && fwrite(&key, 8, 1, out) == 1
     && fwrite(bin, 1, len, out) == len && fclose(out) == 0;
-  if (cuModuleLoadData(&gpu_lib, bin) != CUDA_SUCCESS) {
-    err_fail("cannot load the CUDA library");
-  }
+  cu_ok(cuModuleLoadData(&gpu_lib, bin), "cannot load the CUDA library");
   free(bin);
   return ok;
 }
@@ -5119,33 +5112,26 @@ static void gpu_load(u64 bytes) {
     gpu_note(path);
     gpu_make(path);
   }
-  if (cuModuleGetFunction(&gpu_pso, gpu_lib, "bend_dev") != CUDA_SUCCESS
-    || cuModuleGetGlobal(&gpu_front, NULL, gpu_lib, "dev_front")
-    != CUDA_SUCCESS) {
-    err_fail("cannot load the GPU program");
-  }
+  cu_ok(cuModuleGetFunction(&gpu_pso, gpu_lib, "bend_dev"),
+    "cannot load the GPU program");
+  cu_ok(cuModuleGetGlobal(&gpu_front, NULL, gpu_lib, "dev_front"),
+    "cannot load the GPU program");
 }
 
 static void gpu_kernel(u32 pass, u32 at) {
   void* args[] = { &CORPUS, &pass, &at };
-  if (cuLaunchKernel(gpu_pso, TURN_ROWS(at), 1, 1, CUBE_T, 1, 1, 0, NULL,
-    args, NULL) != CUDA_SUCCESS) {
-    err_fail("device launch failed");
-  }
+  cu_ok(cuLaunchKernel(gpu_pso, TURN_ROWS(at), 1, 1, CUBE_T, 1, 1, 0, NULL,
+    args, NULL), "device launch failed");
 }
 
 // A pass with no frontier returns at once.
 static void gpu_pass(u64* H) {
-  if (cuMemcpyHtoD(gpu_front, &H[H_FRONT], 8) != CUDA_SUCCESS) {
-    err_fail("device fault");
-  }
+  cu_ok(cuMemcpyHtoD(gpu_front, &H[H_FRONT], 8), "device fault");
   for (u32 n = 1; H[H_FRONT] != 0; n = n < 32 ? 2 * n : 64) {
     for (u32 i = 0; i < n; i += 1) {
       gpu_run();
     }
-    if (cuCtxSynchronize() != CUDA_SUCCESS) {
-      err_fail("device fault");
-    }
+    cu_ok(cuCtxSynchronize(), "device fault");
   }
 }
 
