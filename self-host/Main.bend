@@ -1,12 +1,13 @@
 # Native Pure Bend 2 Self-Hosted Compiler CLI (proto/self-host)
 # Modes:
-#   bend-self <file.bend>                                  (Pass 1 surface AST summary)
-#   bend-self --ast <file.bend>                            (Pass 1 surface AST summary)
-#   bend-self --flatten [--base <base.bend>] <file>        (Pass 1.5 + Pass 2 import + resolve + flatten)
-#   bend-self --core [--base <base.bend>] <file>           (alias for --flatten)
-#   bend-self --check [--base <base.bend>] <file>          (Pass 3A+B surface WNF/conversion/typecheck)
-#   bend-self --emit-bendtt [--base <base.bend>] <file>    (Pass 3C .bendtt core elaborator)
-#   bend-self --to-js [--base <base.bend>] <file>          (Pass 4B standalone JS backend)
+#   bend-self <file.bend>                                                   (Pass 1 surface AST summary)
+#   bend-self --ast <file.bend>                                             (Pass 1 surface AST summary)
+#   bend-self --flatten [--base <base.bend>] <file>                         (Pass 1.5 + Pass 2 import + resolve + flatten)
+#   bend-self --core [--base <base.bend>] <file>                            (alias for --flatten)
+#   bend-self --check [--base <base.bend>] <file>                           (Pass 3A+B surface WNF/conversion/typecheck)
+#   bend-self --emit-bendtt [--base <base.bend>] <file>                     (Pass 3C .bendtt core elaborator)
+#   bend-self --to-js [--base <base.bend>] <file>                           (Pass 4B standalone JS backend)
+#   bend-self --to-c [--base <p>] [--runtime-c <p>] [-o <out.c>] <file>     (Pass 4A native BendRT C backend)
 import Base
 import ./Ast.bend as A
 import ./Parser.bend as P
@@ -15,6 +16,8 @@ import ./Loader.bend as LD
 import ./Check.bend as CK
 import ./Safe.bend as SF
 import ./EmitJS.bend as EJS
+import ./CompIR.bend as IR
+import ./EmitC.bend as EC
 
 # ---- Pass 1 Mode (--ast / default) ----
 
@@ -181,6 +184,175 @@ def run_to_js(path: String, base_path: String) -> IO(Unit):
     res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
     report_to_js(res)
 
+# ---- Pass 4A Mode (--to-c) ----
+
+type ReadFileRes is Data:
+  RFOk{bs: List<&2, U32>}
+  RFErr{msg: String}
+
+def rf_handle_res(r: Result<&1, &1, U32 & String, String>) -> IO(ReadFileRes):
+  match r:
+    case Fail{(_, msg)}:
+      IO.pure(ReadFileRes, RFErr{msg})
+    case Done{s}:
+      IO.pure(ReadFileRes, RFOk{C.str_to_bytes(s)})
+
+def rf_handle_pair(p: File & Result<&1, &1, U32 & String, String>) -> IO(ReadFileRes):
+  (f2, res) = p
+  do IO<ReadFileRes>:
+    _ : Unit <- File.close(f2)
+    rf_handle_res(res)
+
+def rf_handle_open(r: Result<&1, &1, U32 & String, File>) -> IO(ReadFileRes):
+  match r:
+    case Fail{(_, msg)}:
+      IO.pure(ReadFileRes, RFErr{msg})
+    case Done{f}:
+      do IO<ReadFileRes>:
+        pair : File & Result<&1, &1, U32 & String, String> <- File.read(f, 33554432)
+        rf_handle_pair(pair)
+
+def read_file_bytes(path: String) -> IO(ReadFileRes):
+  do IO<ReadFileRes>:
+    res : Result<&1, &1, U32 & String, File> <- File.open(path, "r")
+    rf_handle_open(res)
+
+def wf_handle_res(r: Result<&1, &1, U32 & String, Unit>) -> IO(Unit):
+  match r:
+    case Fail{(_, msg)}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case Done{_}:
+      IO.pure(Unit, Unit{})
+
+def wf_handle_pair(p: File & Result<&1, &1, U32 & String, Unit>) -> IO(Unit):
+  (f2, res) = p
+  do IO<Unit>:
+    _ : Unit <- File.close(f2)
+    wf_handle_res(res)
+
+def wf_handle_open(r: Result<&1, &1, U32 & String, File>, data: String) -> IO(Unit):
+  match r:
+    case Fail{(_, msg)}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case Done{f}:
+      do IO<Unit>:
+        pair : File & Result<&1, &1, U32 & String, Unit> <- File.write(f, data)
+        wf_handle_pair(pair)
+
+def emit_output(out_path: Maybe<&2, String>, data: String) -> IO(Unit):
+  match out_path:
+    case None{}:
+      IO.write(data)
+    case Some{op}:
+      do IO<Unit>:
+        res : Result<&1, &1, U32 & String, File> <- File.open(op, "w")
+        wf_handle_open(res, data)
+
+def find_unloaded_eff_step(rest: List<&2, IR.EffReq>, has: Bool, req: IR.EffReq, +loaded: C.NameMap<Unit>) -> Maybe<&2, IR.EffReq>:
+  match rest has:
+    case _ False{}:
+      Some{req}
+    case Nil{} True{}:
+      None{}
+    case Con{IR.EffReq{+p2, ns2}, r2} True{}:
+      find_unloaded_eff_step(r2, C.nm_has(Unit, loaded, p2), IR.EffReq{p2, ns2}, loaded)
+
+def find_unloaded_eff(reqs: List<&2, IR.EffReq>, +loaded: C.NameMap<Unit>) -> Maybe<&2, IR.EffReq>:
+  match reqs:
+    case Nil{}:
+      None{}
+    case Con{IR.EffReq{+p, ns}, rest}:
+      find_unloaded_eff_step(rest, C.nm_has(Unit, loaded, p), IR.EffReq{p, ns}, loaded)
+
+def rev_eff_files(xs: List<&2, EC.EffFile>, acc: List<&2, EC.EffFile>) -> List<&2, EC.EffFile>:
+  match xs:
+    case Nil{}:
+      acc
+    case Con{x, rest}:
+      rev_eff_files(rest, Con{x, acc})
+
+type EffLoadSt is Data:
+  ELCheck{eb: IR.ElabBook, loaded: C.NameMap<Unit>, effs_rev: List<&2, EC.EffFile>}
+  ELRead{req: IR.EffReq, eb: IR.ElabBook, loaded: C.NameMap<Unit>, effs_rev: List<&2, EC.EffFile>}
+  ELDone{eb: IR.ElabBook, effs: List<&2, EC.EffFile>}
+  ELErr{msg: String}
+
+def el_pick_next(mreq: Maybe<&2, IR.EffReq>, eb: IR.ElabBook, loaded: C.NameMap<Unit>, effs_rev: List<&2, EC.EffFile>) -> EffLoadSt:
+  match mreq:
+    case None{}:
+      ELDone{eb, rev_eff_files(effs_rev, Nil{})}
+    case Some{req}:
+      ELRead{req, eb, loaded, effs_rev}
+
+def el_handle_read(rf: ReadFileRes, +epath: List<&2, U32>, +ns: List<&2, U32>, +eb: IR.ElabBook, loaded: C.NameMap<Unit>, effs_rev: List<&2, EC.EffFile>, intrs: C.NameMap<IR.IntrC>) -> EffLoadSt:
+  match rf:
+    case RFErr{msg}:
+      ELErr{msg}
+    case RFOk{+raw}:
+      +_sc = EC.process_c_src(IR.eb_bk(eb), ns, raw, IR.idgen_init())
+      eb2 = IR.elab_add_more(eb, EC.cid_out_cids(_sc), EC.cid_out_fids(_sc), intrs)
+      loaded2 = C.nm_set(Unit, loaded, epath, Unit{})
+      ELCheck{eb2, loaded2, Con{EC.EffFile{epath, ns, raw}, effs_rev}}
+
+def load_effs_step(fuel: Nat, st: EffLoadSt, +intrs: C.NameMap<IR.IntrC>, rt_bytes: List<&2, U32>, out_path: Maybe<&2, String>) -> IO(Unit):
+  match fuel st:
+    case _ ELErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case _ ELDone{eb, effs}:
+      emit_output(out_path, EC.compile_to_c(eb, intrs, effs, rt_bytes))
+    case 0n ELCheck{eb, _, effs_rev}:
+      emit_output(out_path, EC.compile_to_c(eb, intrs, rev_eff_files(effs_rev, Nil{}), rt_bytes))
+    case 0n ELRead{_, eb, _, effs_rev}:
+      emit_output(out_path, EC.compile_to_c(eb, intrs, rev_eff_files(effs_rev, Nil{}), rt_bytes))
+    case 1n+f ELCheck{+eb, +loaded, effs_rev}:
+      load_effs_step(f, el_pick_next(find_unloaded_eff(IR.eb_effs(eb), loaded), eb, loaded, effs_rev), intrs, rt_bytes, out_path)
+    case 1n+f ELRead{IR.EffReq{+epath, ns}, eb, loaded, effs_rev}:
+      do IO<Unit>:
+        rf : ReadFileRes <- read_file_bytes(C.bytes_to_str(epath))
+        load_effs_step(f, el_handle_read(rf, epath, ns, eb, loaded, effs_rev, intrs), intrs, rt_bytes, out_path)
+
+def toc_after_show(sr: IR.ShowRes, rt_bytes: List<&2, U32>, out_path: Maybe<&2, String>) -> IO(Unit):
+  match sr:
+    case IR.ShowErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case IR.ShowOk{bk2}:
+      +intrs = IR.intr_map_init()
+      eb0 = IR.elab_init(bk2, intrs)
+      load_effs_step(512n, ELCheck{eb0, C.nm_emp(Unit), Nil{}}, intrs, rt_bytes, out_path)
+
+def toc_after_rt(rf: ReadFileRes, bk: C.CBook, out_path: Maybe<&2, String>) -> IO(Unit):
+  match rf:
+    case RFErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case RFOk{rt_bytes}:
+      toc_after_show(IR.main_pure(bk), rt_bytes, out_path)
+
+def toc_after_load(r: LD.LoadRes, rt_path: String, out_path: Maybe<&2, String>) -> IO(Unit):
+  match r:
+    case LD.LoadErr{msg}:
+      do IO<Unit>:
+        _ : Unit <- IO.print(msg)
+        IO.exit(1)
+    case LD.LoadOk{bk, _}:
+      do IO<Unit>:
+        rf : ReadFileRes <- read_file_bytes(rt_path)
+        toc_after_rt(rf, bk, out_path)
+
+def run_to_c(path: String, base_path: String, rt_path: String, out_path: Maybe<&2, String>) -> IO(Unit):
+  do IO<Unit>:
+    res : LD.LoadRes <- LD.load_book(C.str_to_bytes(path), C.str_to_bytes(base_path))
+    toc_after_load(res, rt_path, out_path)
+
 # ---- Unified CLI Argument Dispatch ----
 
 type CliMode is Data:
@@ -191,7 +363,7 @@ type CliMode is Data:
 
 def usage_err() -> IO(Unit):
   do IO<Unit>:
-    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--to-js [--base <base.bend>]] <file.bend>")
+    _ : Unit <- IO.print("usage: bend-self [--ast|--flatten|--check|--emit-bendtt|--to-js|--to-c] [--base <base.bend>] [--runtime-c <runtime.c>] [-o <out.c>] <file.bend>")
     IO.exit(2)
 
 def run_mode(m: CliMode, fp: String, bp: String) -> IO(Unit):
@@ -228,23 +400,61 @@ def run_mode_args(m: CliMode, rest: List<String>) -> IO(Unit):
     case _:
       usage_err()
 
-def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_js: Bool, a1: String, rest: List<String>) -> IO(Unit):
-  match is_ast is_flat is_chk is_safe is_js:
-    case True{} _ _ _ _:
+type TocArgSt is Type:
+  TACont{xs: List<String>, bp: String, rt: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>}
+  TADone{fp: String, bp: String, rt: String, op: Maybe<&2, String>}
+  TAErr{}
+
+def ta_step_flag(is_base: Bool, is_rt: Bool, is_out: Bool, a: String, rest: List<String>, bp: String, rt: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>) -> TocArgSt:
+  match is_base is_rt is_out rest:
+    case True{} _ _ Con{v, r2}:
+      TACont{r2, v, rt, op, mfp}
+    case False{} True{} _ Con{v, r2}:
+      TACont{r2, bp, v, op, mfp}
+    case False{} False{} True{} Con{v, r2}:
+      TACont{r2, bp, rt, Some{v}, mfp}
+    case False{} False{} False{} r:
+      TACont{r, bp, rt, op, Some{a}}
+    case _ _ _ Nil{}:
+      TAErr{}
+
+def ta_loop(fuel: Nat, st: TocArgSt) -> IO(Unit):
+  match fuel st:
+    case _ TAErr{}:
+      usage_err()
+    case _ TADone{fp, bp, rt, op}:
+      run_to_c(fp, bp, rt, op)
+    case 0n _:
+      usage_err()
+    case 1n+f TACont{Nil{}, bp, rt, op, Some{fp}}:
+      run_to_c(fp, bp, rt, op)
+    case 1n+f TACont{Nil{}, _, _, _, None{}}:
+      usage_err()
+    case 1n+f TACont{Con{+a, rest}, bp, rt, op, mfp}:
+      ta_loop(f, ta_step_flag(String.eq(a, "--base"), String.eq(a, "--runtime-c"), String.eq(a, "-o"), a, rest, bp, rt, op, mfp))
+
+def parse_toc_args(xs: List<String>, bp: String, rt: String, op: Maybe<&2, String>, mfp: Maybe<&2, String>) -> IO(Unit):
+  ta_loop(64n, TACont{xs, bp, rt, op, mfp})
+
+def run_flag_dispatch(is_ast: Bool, is_flat: Bool, is_chk: Bool, is_safe: Bool, is_js: Bool, is_toc: Bool, a1: String, rest: List<String>) -> IO(Unit):
+  match is_ast is_flat is_chk is_safe is_js is_toc:
+    case True{} _ _ _ _ _:
       match rest:
         case Con{fp, _}:
           run_ast(fp)
         case Nil{}:
           usage_err()
-    case False{} True{} _ _ _:
+    case False{} True{} _ _ _ _:
       run_mode_args(MFlatten{}, rest)
-    case False{} False{} True{} _ _:
+    case False{} False{} True{} _ _ _:
       run_mode_args(MCheck{}, rest)
-    case False{} False{} False{} True{} _:
+    case False{} False{} False{} True{} _ _:
       run_mode_args(MSafe{}, rest)
-    case False{} False{} False{} False{} True{}:
+    case False{} False{} False{} False{} True{} _:
       run_mode_args(MToJs{}, rest)
-    case False{} False{} False{} False{} False{}:
+    case False{} False{} False{} False{} False{} True{}:
+      parse_toc_args(rest, "bend2/base.bend", "self-host/runtime.c", None{}, None{})
+    case False{} False{} False{} False{} False{} False{}:
       run_ast(a1)
 
 def run_path(args: List<String>) -> IO(Unit):
@@ -255,7 +465,8 @@ def run_path(args: List<String>) -> IO(Unit):
       is_chk = String.eq(a1, "--check")
       is_safe = String.eq(a1, "--emit-bendtt")
       is_js = String.eq(a1, "--to-js")
-      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_js, a1, rest)
+      is_toc = String.eq(a1, "--to-c")
+      run_flag_dispatch(is_ast, is_flat, is_chk, is_safe, is_js, is_toc, a1, rest)
     case _:
       usage_err()
 

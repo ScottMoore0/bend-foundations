@@ -4499,26 +4499,73 @@ def cid_from_skip(so: SkipOut) -> CidStep:
     case SkipOut{rem, acc2}:
       CidCont{rem, False{}, acc2}
 
+def cid_try_id_40(is_40: Bool, prev_id: Bool, bk: C.CBook, is_cid: Bool, ns: List<&2, U32>, fb_b: U32, rest_after_40: List<&2, U32>, fb_rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match is_40:
+    case True{}:
+      cid_try_call(prev_id, bk, is_cid, ns, fb_b, rest_after_40, acc)
+    case False{}:
+      CidCont{fb_rest, True{}, Con{fb_b, acc}}
+
+def cid_try_id_68(is_68: Bool, prev_id: Bool, bk: C.CBook, is_cid: Bool, ns: List<&2, U32>, fb_b: U32, rest_after_68: List<&2, U32>, fb_rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match is_68 rest_after_68:
+    case True{} Con{b3, r3}:
+      cid_try_id_40(U32.is_eq(b3, 40), prev_id, bk, is_cid, ns, fb_b, r3, fb_rest, acc)
+    case _ _:
+      CidCont{fb_rest, True{}, Con{fb_b, acc}}
+
+def cid_try_id_73(is_73: Bool, prev_id: Bool, bk: C.CBook, is_cid: Bool, ns: List<&2, U32>, fb_b: U32, rest_after_73: List<&2, U32>, fb_rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match is_73 rest_after_73:
+    case True{} Con{b2, r2}:
+      cid_try_id_68(U32.is_eq(b2, 68), prev_id, bk, is_cid, ns, fb_b, r2, fb_rest, acc)
+    case _ _:
+      CidCont{fb_rest, True{}, Con{fb_b, acc}}
+
+def cid_try_id_hdr(prev_id: Bool, bk: C.CBook, is_cid: Bool, ns: List<&2, U32>, fb_b: U32, rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match rest:
+    case Con{+b1, +r1}:
+      cid_try_id_73(U32.is_eq(b1, 73), prev_id, bk, is_cid, ns, fb_b, r1, Con{b1, r1}, acc)
+    case Nil{}:
+      CidCont{Nil{}, True{}, Con{fb_b, acc}}
+
+def cid_slash_next(is_slash: Bool, is_star: Bool, rest_after: List<&2, U32>, fb_rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match is_slash is_star:
+    case True{} _:
+      cid_from_skip(skip_line_c(rest_after, Con{47, Con{47, acc}}))
+    case False{} True{}:
+      cid_from_skip(skip_block_c(rest_after, Con{42, Con{47, acc}}))
+    case False{} False{}:
+      CidCont{fb_rest, False{}, Con{47, acc}}
+
+def cid_slash(rest: List<&2, U32>, acc: List<&2, U32>) -> CidStep:
+  match rest:
+    case Con{+b2, +r2}:
+      cid_slash_next(U32.is_eq(b2, 47), U32.is_eq(b2, 42), r2, Con{b2, r2}, acc)
+    case Nil{}:
+      CidCont{Nil{}, False{}, Con{47, acc}}
+
+def cid_step_byte(is_sl: Bool, is_q: Bool, is_c: Bool, is_f: Bool, bk: C.CBook, ns: List<&2, U32>, +b: U32, rest: List<&2, U32>, prev_id: Bool, acc: List<&2, U32>) -> CidStep:
+  match is_sl is_q is_c is_f:
+    case True{} _ _ _:
+      cid_slash(rest, acc)
+    case False{} True{} _ _:
+      cid_from_skip(skip_quoted_c(rest, b, Con{b, acc}))
+    case False{} False{} True{} _:
+      cid_try_id_hdr(prev_id, bk, True{}, ns, 67, rest, acc)
+    case False{} False{} False{} True{}:
+      cid_try_id_hdr(prev_id, bk, False{}, ns, 70, rest, acc)
+    case False{} False{} False{} False{}:
+      CidCont{rest, is_id_cont(b), Con{b, acc}}
+
 def cid_step_one(bk: C.CBook, ns: List<&2, U32>, xs: List<&2, U32>, prev_id: Bool, acc: List<&2, U32>) -> CidStep:
   match xs:
     case Nil{}:
       CidDone{C.rev_u32(acc, Nil{})}
-    case Con{47, Con{47, rest}}:
-      cid_from_skip(skip_line_c(rest, Con{47, Con{47, acc}}))
-    case Con{47, Con{42, rest}}:
-      cid_from_skip(skip_block_c(rest, Con{42, Con{47, acc}}))
-    case Con{34, rest}:
-      cid_from_skip(skip_quoted_c(rest, 34, Con{34, acc}))
-    case Con{39, rest}:
-      cid_from_skip(skip_quoted_c(rest, 39, Con{39, acc}))
-    case Con{96, rest}:
-      cid_from_skip(skip_quoted_c(rest, 96, Con{96, acc}))
-    case Con{67, Con{73, Con{68, Con{40, rest}}}}:
-      cid_try_call(prev_id, bk, True{}, ns, 67, rest, acc)
-    case Con{70, Con{73, Con{68, Con{40, rest}}}}:
-      cid_try_call(prev_id, bk, False{}, ns, 70, rest, acc)
     case Con{+b, rest}:
-      CidCont{rest, is_id_cont(b), Con{b, acc}}
+      is_sl = U32.is_eq(b, 47)
+      is_q = Bool.or(U32.is_eq(b, 34), Bool.or(U32.is_eq(b, 39), U32.is_eq(b, 96)))
+      is_c = U32.is_eq(b, 67)
+      is_f = U32.is_eq(b, 70)
+      cid_step_byte(is_sl, is_q, is_c, is_f, bk, ns, b, rest, prev_id, acc)
 
 def c_ids_js_loop(fuel: Nat, +bk: C.CBook, +ns: List<&2, U32>, st: CidStep) -> List<&2, U32>:
   match fuel st:

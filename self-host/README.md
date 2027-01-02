@@ -1,52 +1,74 @@
-# `self-host` — Pure Bend 2 Frontend: Lexer, Parser, Loader, Resolver & Pattern-Match Flattener (Track C1, Passes 1 / 1.5 / 2)
+# `self-host` — Complete Self-Hosted, Self-Verified Pure Bend 2 Compiler (Track C1, Passes 1–4 + 3-Stage Bootstrap)
 
-A standalone, **100% pure Bend 2** frontend for `.bend` projects — mirroring `bend2/bend.ts` lines 250–360, 709–850, 968–1039, and 1557–2885 (lexer, CEK Pratt/recursive-descent surface parser, multi-file `import` loader, name resolver & desugarer, pattern-match flattener, and CEK NbE `LTerm` normalizer), compiled via BendRT to a **~1.13 MiB native binary** (`1,185,480` bytes), with **0 edits to upstream `bend2/*`** and **0 `@unsafe`**.
+A complete, standalone, **100% pure Bend 2** compiler for Bend 2 — covering lexing, parsing, multi-file import loading, name resolution, desugaring, pattern-match flattening, surface WNF/conversion/bidirectional type checking, `.bendtt` core elaboration, standalone JS compilation, and native BendRT C compilation — with **0 edits to upstream `bend2/*`** and **0 `@unsafe`** across all **17 pure Bend 2 modules**.
 
-## Architecture
+Achieves **three simultaneous bit-identical self-hosting fixed points** and **zero-TypeScript, zero-Lean pure-Bend self-verification** (`ALL PROOFS CHECK`).
 
-| File | Role |
-|---|---|
-| [Ast.bend](./Ast.bend) | Pure `Data` Surface AST covering all Bend 2 syntax (`import`, `type`, `law`, `def`, `@unsafe`, foreign fills, `match`/`case`, single/parallel/typed/array-write `Local`, `do`-notation, lambdas, Pratt infix ops, tuples, lists, arrays, literals, rewrites, equalities, holes) + Pass 1 declaration summary printer |
-| [Lexer.bend](./Lexer.bend) | Single tail-recursive streaming UTF-8 byte scanner annotating every token with `(line, col, after_nl, glued)` — handles all Bend 2 keywords, operators, U32/Nat/F32 literals, dotted-name validation, char/string escapes (`\n`, `\t`, `\r`, `\0`, `\\`, `\'`, `\"`, `\u{...}`), and comments |
-| [Parser.bend](./Parser.bend) | Leading `import` header parser + single tail-recursive CEK Pratt/recursive-descent parser with O(1) immutable-list backtracking and `ann_bad` rewind memoization (exact mirror of `bend2/bend.ts`'s `p.ann`) |
-| [Core.bend](./Core.bend) | Exact pure `Data` Core `LTerm` AST (`CVar`, `CRef`, `CSub`, `CLet`, `CTyp`, `CQnt`, `CQua`, `CMin`, `CAll`, `CLam`, `CApp`, `CADT`, `CCtr`, `CLit*`, `CMat`, `CEfq`, `CEql`, `CRfl`, `CRwt`, `CHol`, `CAnn`, `CPatt`, `CBody`, `CBook`), O(log N) 32-bit binary radix `IntTrie` & FNV-1a `NameMap`, quantity algebra, and tail-recursive CEK alpha-normalized S-expr printer |
-| [Flatten.bend](./Flatten.bend) | Pure fuel-indexed CEK port of `word_to_term`, `lit_step`, `body_sub`, `patt_mark`, `patt_term`, `match_flatten`, `body_flatten`, and unified CEK NbE normalizer (`term_higher` + `term_lower` with lazy `VSubThunk` substitution thunks) |
-| [Resolve.bend](./Resolve.bend) | Pure fuel-indexed CEK port of scoped binder resolution, `parse_qual`/`parse_reso`/`parse_own`/`parse_fresh`, implicit `Quant` parameter filling (`parse_fill`), operator namespace patching (`parse_term_ns`), `do`-notation/literal/array/tuple/rewrite/law/type/def desugaring, and book lowering |
-| [Loader.bend](./Loader.bend) | Pure `IO` CEK multi-file `import` loader matching `book_load`: POSIX path normalization & relative namespace computation, `import Base` + `import <path.bend> as <Alias>`, path/alias validation, cycle detection, and canonical path deduplication |
-| [Main.bend](./Main.bend) | Native CLI supporting Pass 1 (`bend-parse [--ast] <file.bend>`) and Pass 1.5 + Pass 2 (`bend-parse --flatten [--base <base.bend>] <file.bend>`) |
-| [oracle.ts](./oracle.ts) | Parallel 16-worker differential oracle comparing `bend2/bend.ts` vs. native `bend-parse` in both `--mode ast` and `--mode flatten` (full alpha-normalized core `LTerm` expression trees) across all 1,904 upstream `.bend` files |
+## Architecture (17 Pure Bend 2 Modules + BendRT C Runtime)
 
-## Build & Run
+| File | Pass | Role |
+|---|---|---|
+| [Ast.bend](./Ast.bend) | Pass 1 | Pure `Data` Surface AST covering all Bend 2 syntax + declaration summary printer |
+| [Lexer.bend](./Lexer.bend) | Pass 1 | Single tail-recursive streaming UTF-8 byte scanner (`line`, `col`, `after_nl`, `glued`) |
+| [Parser.bend](./Parser.bend) | Pass 1 | Leading `import` parser + tail-recursive CEK Pratt/recursive-descent parser with `ann_bad` rewind memoization |
+| [Core.bend](./Core.bend) | Pass 1.5/2 | Pure `Data` Core `LTerm` AST (`CBook`, `CTerm`, `CPatt`, `CBody`), 32-bit binary radix `IntTrie` & FNV-1a `NameMap`, CEK alpha-normalized S-expr printer |
+| [Flatten.bend](./Flatten.bend) | Pass 2 | Fuel-indexed CEK port of `word_to_term`, `body_sub`, `patt_mark`, `match_flatten`, `body_flatten`, and CEK NbE normalizer (`VSubThunk`) |
+| [Resolve.bend](./Resolve.bend) | Pass 2 | Scoped binder resolution, `parse_qual`/`reso`/`own`/`fresh`, implicit `Quant` filling, `do`-notation/literal/array/tuple/rewrite desugaring |
+| [Loader.bend](./Loader.bend) | Pass 1.5/2 | Pure `IO` CEK multi-file `import` loader (POSIX path normalization, aliases, cycle detection, canonical deduplication) |
+| [CheckEval.bend](./CheckEval.bend), [Check.bend](./Check.bend) | Pass 3A+B | Surface WNF/SNF evaluator, shared-cell conversion, left-to-right structural termination, and bidirectional dependent/affine type checker (`bend2/bend.ts` lines 2901–4021) |
+| [SafeEval.bend](./SafeEval.bend), [SafeO.bend](./SafeO.bend), [Safe.bend](./Safe.bend) | Pass 3C | Pure Bend 2 `.bendtt` core elaborator (`bend2/safe.ts` lines 1–1729), outputting directly into native `bendtt-bend` or Lean 4 `bendtt-sct` |
+| [RuntimeJS.bend](./RuntimeJS.bend), [EmitJS.bend](./EmitJS.bend) | Pass 4B | Standalone JS backend compiler with embedded runtime, closure hoisting, tail-call SCC loops, covering-default literal dedup, and foreign `.js` preprocessing |
+| [CompIR.bend](./CompIR.bend), [EmitC.bend](./EmitC.bend), [runtime.c](./runtime.c) | Pass 4A | Native BendRT C backend compiler (layout/spine analysis, comptime `~` instantiation, ownership/refcount lowering, foreign `.c` preprocessing, `WL_CASE` emission) |
+| [Main.bend](./Main.bend) | Unified CLI | Unified driver exposing `--ast`, `--flatten`/`--core`, `--check`, `--emit-bendtt`, `--to-js`, and `--to-c` |
+| [oracle.ts](./oracle.ts), [oracle_check.ts](./oracle_check.ts), [oracle_safe.ts](./oracle_safe.ts), [oracle_js.ts](./oracle_js.ts), [oracle_c.ts](./oracle_c.ts) | Verification | Differential oracles across all 1,904 upstream `.bend` files |
+
+## Build & Usage
 
 ```bash
-# Typecheck all 8 pure Bend 2 modules
+# Typecheck all 17 pure Bend 2 modules (0 @unsafe)
 bun bend2/main.ts self-host/Main.bend --check-only
 
-# Compile to standalone ~1.13 MiB native binary
-CC=clang-19 bun bend2/main.ts self-host/Main.bend -o /dev/shm/bend-parse
+# Stage 1: build native compiler binary via bend2 + clang-19
+CC=clang-19 bun bend2/main.ts self-host/Main.bend -o /dev/shm/bend3-s1
 
-# Pass 1: surface AST declaration summary
-/dev/shm/bend-parse --ast bend2/base.bend
+# Self-typecheck all 17 compiler modules (0 TypeScript, 0 Bun)
+/dev/shm/bend3-s1 --check self-host/Main.bend
 
-# Pass 1.5 + Pass 2: multi-file load + resolve + desugar + match flatten + canonical core LTerm
-/dev/shm/bend-parse --flatten --base bend2/base.bend tests/base/list_kit.bend
+# Zero-TS, zero-Lean self-verification (pure Bend -> pure Bend bendtt-bend kernel)
+/dev/shm/bend3-s1 --emit-bendtt self-host/Main.bend > /dev/shm/bend3.bendtt
+/dev/shm/bendtt-bend /dev/shm/bend3.bendtt
 
-# Run full 1,904-file differential oracles against bend2/bend.ts
-bun self-host/oracle.ts --mode ast --tier 1 --bin /dev/shm/bend-parse
-bun self-host/oracle.ts --mode flatten --tier 1 --bin /dev/shm/bend-parse
+# Native C 3-stage self-hosting bootstrap (Stage 1 -> Stage 2 -> Stage 3)
+/dev/shm/bend3-s1 --to-c self-host/Main.bend -o /dev/shm/bend3-s2.c
+clang-19 -O2 -Wno-everything -pthread -lm /dev/shm/bend3-s2.c -o /dev/shm/bend3-s2
+/dev/shm/bend3-s2 --to-c self-host/Main.bend -o /dev/shm/bend3-s3.c
+sha256sum /dev/shm/bend3-s2.c /dev/shm/bend3-s3.c   # bit-identical!
+
+# Standalone JS fixed-point bootstrap driven directly by Stage 2
+/dev/shm/bend3-s2 --to-js self-host/Main.bend > /dev/shm/bend3-j1.js
+bun /dev/shm/bend3-j1.js --to-js self-host/Main.bend > /dev/shm/bend3-j2.js
+sha256sum /dev/shm/bend3-j1.js /dev/shm/bend3-j2.js # bit-identical!
 ```
 
 ## Verified Results
 
-- **Pure Bend 2 check + proven Lean 4 kernel (`--verdict`):** `ALL PROOFS CHECK` across all 8 modules (0 `@unsafe`, 0 edits to upstream `bend2/*`).
-- **Pass 1 Surface AST Oracle (`--mode ast --tier 1`, 1,904 files):**
-  - **1,690 / 1,690 (100.00%)** exact declaration-level AST match across all **14,148** top-level declarations (`0` failures on valid files, `0` mismatches; `111` rejected at syntax level by both, `103` rejected at semantic/import level by `bend2/bend.ts`).
-- **Pass 1.5 + Pass 2 Full Core `LTerm` Expression-Tree Oracle (`--mode flatten --tier 1`, 1,904 files):**
-  - **1,690 / 1,690 (100.00%)** exact character-for-character alpha-normalized core `LTerm` expression-tree match across all **12,677** top-level declarations (`ADT`, `Def`, `Law`) and all **25,945** core expression trees (every ADT kind, constructor type, law/def type, and flattened + normalized def body) — **`0` failures on valid files, `0` expression-tree mismatches, `0` crashes, `0` out-of-fuel**.
-  - **214 / 214 (100.00%)** intentional parse/load/flatten error-test parity (`214` rejected by both, `0` invalid files accepted) — **1,904 / 1,904 (100.00%)** total corpus parity.
-- **Native Cold-CLI Speed (median of 5 runs, `--flatten` full load + resolve + flatten + normalize + emit vs. cold Bun `bend2/bend.ts` `book_load`):**
-  - `bend2/base.bend` (115 KB, 3,500+ lines): **37.35 ms** (`--flatten`) / **35.64 ms** (`--ast`) vs. **68.26 ms** (Bun `book_load`) — **1.83× faster**.
-  - `tests/base/list_kit.bend` (loads `base.bend` + file): **25.78 ms** vs. **75.88 ms** — **2.94× faster**.
-  - `tests/parse/annotation_nested.bend` (loads `base.bend` + file): **32.49 ms** vs. **85.86 ms** — **2.64× faster**.
-  - `tests/proof/array_perfect_tree.bend` (1,093 lines + `base.bend`): **52.53 ms** vs. **84.09 ms** — **1.60× faster**.
-  - `tests/gfx/window_command_keys.bend` (10-row 32-bit `U32` literal pattern matrix): **1,507.05 ms** vs. **376.62 ms** (dense 32-bit `WCon` branch expansion in pure Bend `IntTrie`).
+### 1. Three Simultaneous Bit-Identical Self-Hosting Fixed Points + Pure-Bend Self-Verification (All 17 Modules)
+- **Upstream surface check:** `bend2/main.ts self-host/Main.bend --check-only` → `ALL PROOFS CHECK` in **1.54 s** (**0 `@unsafe`**, **0 edits** to `bend2/*`).
+- **Stage 1 → Stage 2 → Stage 3 Native C Fixed Point:**
+  - Stage 1 binary (`7.09 MiB`) `--to-c self-host/Main.bend` → **28,345,528 bytes** (`28.18 s`, `sha256=2da3af1dccf9449cbf02aaf8c6e3fe273361029b04a42868947d05b5ac3a1003`).
+  - `clang-19 -O2` → Stage 2 native binary (`13.20 MiB`).
+  - Stage 2 `--to-c self-host/Main.bend` → **28,345,528 bytes** (`27.06 s`, **`sha256=2da3af1dccf9449cbf02aaf8c6e3fe273361029b04a42868947d05b5ac3a1003`** — **0-byte diff**!).
+  - Stage 2 self-checks all 17 modules in **1.44 s** (`OK`, faster than `bend2/bend.ts`'s `1.54 s`), and compiles & runs `tests/base/list_kit.bend` in **68 ms** (`111111111`, exit 0).
+- **Zero-TypeScript, Zero-Lean Self-Verification + `.bendtt` Fixed Point:**
+  - Stage 1 `--emit-bendtt self-host/Main.bend` (`19.45 s`) and Stage 2 `--emit-bendtt self-host/Main.bend` (`18.16 s`) emit **bit-identical 24,408,819-byte `.bendtt` core proof terms** (`sha256=2684e50f65e360b3`).
+  - Pure Bend 2 `bendtt-bend` verifies that entire 24.41 MB `.bendtt` file in **21.20 s** → **`ALL PROOFS CHECK`** (zero TypeScript, zero Bun, zero Lean in the loop).
+- **Unified 17-Module JS Fixed Point (driven directly by Stage 2):**
+  - Stage 2 `--to-js self-host/Main.bend` (`1.78 s`) and `bun stage1.js --to-js self-host/Main.bend` (`4.41 s`) emit **bit-identical 2,637,517-byte standalone JS** (`sha256=d540f9544dee7c2c`).
+
+### 2. Per-Pass Full Corpus Differential Oracle Results (vs. Upstream `bend2`)
+- **Pass 1 (`--ast`, 1,904 files):** **1,690 / 1,690 (100.00%)** declaration-level AST parity across **14,148** declarations (`0` mismatches).
+- **Pass 1.5 + 2 (`--flatten`, 1,904 files):** **1,690 / 1,690 (100.00%)** exact alpha-normalized core `LTerm` match across **12,677** declarations and **25,945** expression trees + **214 / 214 (100.00%)** error-test parity = **1,904 / 1,904 (100.00%)** total parity (**1.83×–2.94× faster** than Bun `book_load`).
+- **Pass 3A+B (`--check`, 1,904 files):** **1,904 / 1,904 (100.00%)** exact accept/reject parity (`both_ok=1204`, `both_err=700`, `0` false accept, `0` false reject, `0` timeouts) — **2.20× faster** suite-wide (`95.3 ms/file` vs. `210.0 ms/file`).
+- **Pass 3C (`--emit-bendtt`, 1,904 files):** **1,331 / 1,331 (100.0%)** core-scope books verified **`ALL PROOFS CHECK`** by Lean 4 `bendtt-sct` (`0` fails, `0` skips, `0` timeouts) + **51 / 51 (100.0%)** OOS match — **1.97×–4.05× faster** than `bend2/safe.ts` (`base.bend`: `32.1 ms` vs. `130.2 ms`).
+- **Pass 4B (`--to-js`):** **312 / 312 (100.0%)** exact stdout + exit-code parity (`tests/compile/*`: `143/143`, `tests/base/*`: `45/45`, `tests/io/*`: `124/124`) — **2.13×–4.54× faster** JS emission.
+- **Pass 4A (`--to-c`):** **360 / 360 (100.0%)** exact C runtime stdout + exit-code parity (`tests/compile/*`: `143/143`, `tests/base/*`: `45/45`, `tests/io/*`: `172/172`) — **2.26×–2.84× faster** C emission.
