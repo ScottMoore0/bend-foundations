@@ -87,3 +87,16 @@ import BendCore
 #print axioms Runtime.Cost.balancedForkTree_cost
 #print axioms Runtime.Cost.skewedForkTree_cost
 #print axioms Runtime.Cost.skewed_parallelism_lt_two
+
+-- Step 5: Pattern-Match Flattening, JS CPS Trampoline (#798) & Native Library ABI (#813)
+#print axioms Align.MatchFlatten.match_flatten_terminates
+#print axioms Align.MatchFlatten.match_flatten_sound
+#print axioms Align.MatchFlatten.match_flatten_affine
+#print axioms Runtime.JsCps.cps_trampoline_equiv
+#print axioms Runtime.JsCps.cps_host_stack_O1
+#print axioms Runtime.JsCps.nontailSum_deep_separation
+#print axioms Runtime.NativeLib.native_export_balanced
+#print axioms Runtime.NativeLib.native_export_idempotent_state
+#print axioms Runtime.NativeLib.bendFree_preserves_inv
+#print axioms Runtime.NativeLib.bendFree_no_double_teardown
+#print axioms Runtime.NativeLib.ffiBorrow_safe

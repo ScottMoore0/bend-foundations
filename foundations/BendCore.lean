@@ -23,6 +23,7 @@ import BendCore.Align.Eta
 import BendCore.Align.Handles
 import BendCore.Align.Primitives
 import BendCore.Align.Elaborate
+import BendCore.Align.MatchFlatten
 import BendCore.Semantic.Model
 import BendCore.Semantic.CopyClosure
 import BendCore.Semantic.NbE
@@ -31,3 +32,5 @@ import BendCore.Runtime.Machine
 import BendCore.Runtime.Ownership
 import BendCore.Runtime.TaskCube
 import BendCore.Runtime.Cost
+import BendCore.Runtime.JsCps
+import BendCore.Runtime.NativeLib
